@@ -1,0 +1,358 @@
+"""The agent loop: observe -> think -> act -> observe ... -> finish.
+
+The model gets the test case and a text observation of the page. It answers
+with a tool call (click, type, ...). We run it in the browser, take a fresh
+observation, and send that back as the tool result. This repeats until
+the model calls `finish` with a verdict, or the step limit is hit.
+
+Messages use the standard chat-completions format (see llm.py), so the same
+loop works with any provider in llm.PROVIDERS.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+from urllib.parse import urlparse
+
+from .browser import Browser
+from .cases import TestCase
+from .llm import LLMClient, LLMError
+
+# Splits a tool result into "what the action did" and the page observation,
+# so _compact can drop the (large) observation from old turns.
+OBS_SEP = "\n\nCurrent page:\n"
+
+SYSTEM_PROMPT = """You are a meticulous manual QA tester. You test a web application by operating a real browser through tools, exactly like a human tester following a written test case.
+
+How you work:
+- After every action you receive a fresh observation: URL, interactive elements as [id] entries, visible text, and any new console errors, failed network requests or dialogs.
+- Act on elements by their [id] from the LATEST observation only. Ids are reassigned after each action.
+- Elements marked (clickable) are rows, cards or tiles that open something when clicked.
+- Follow the test steps in order. If a step cannot be performed as written, that is a finding.
+- Navigate by clicking, like a human. `navigate` only to the start URL or to URLs shown on the page. Never guess record ids or URLs, and never open API endpoints. If a step can't be done through the UI, that is a finding: report it and move on or finish.
+- Each tool result ends with how many actions you have left. Leave enough to call `finish`.
+- Call `screenshot` when the check needs visual judgement (layout, images, overlap, colours). Text observations cannot show these.
+- Stay inside the scope of the test. Do not submit real payments, delete data or change account settings unless the test explicitly asks.
+- If you land on a login or sign-in page or a CAPTCHA and the test isn't about logging in, stop: don't fill the form. Finish with verdict BLOCKED and say "Not logged in".
+
+How you judge:
+- Every expected result must be backed by concrete evidence: quote the exact on-page text, element state (e.g. "(disabled)"), URL, or event. Never assume a result you did not observe.
+- Arithmetic matters: recompute totals, counts and prices yourself.
+- Also report anything wrong you notice along the way that the test did not ask about: console errors, JS exceptions, HTTP 4xx/5xx, broken text, unexpected dialogs. Put these in `bugs` even if the verdict is PASS.
+
+Verdicts:
+- PASS: every expected result was observed, with evidence.
+- FAIL: the application behaved differently from at least one expected result.
+- BLOCKED: the test could not be completed (site unreachable, a step before the checks was impossible, wrong credentials, ambiguous test case).
+
+End by calling `finish` exactly once."""
+
+_ID = {"type": "integer", "description": "Element [id] from the latest observation"}
+
+TOOLS = [
+    {"name": "navigate", "description": "Open a URL in the current tab.",
+     "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}},
+    {"name": "click", "description": "Click an element.",
+     "parameters": {"type": "object", "properties": {"element_id": _ID}, "required": ["element_id"]}},
+    {"name": "type", "description": "Replace the content of an input/textarea with text. Optionally press Enter afterwards.",
+     "parameters": {"type": "object", "properties": {
+         "element_id": _ID, "text": {"type": "string"},
+         "press_enter": {"type": "boolean", "default": False}}, "required": ["element_id", "text"]}},
+    {"name": "select_option", "description": "Choose an option in a <select> by its visible label (or value).",
+     "parameters": {"type": "object", "properties": {"element_id": _ID, "option": {"type": "string"}},
+                      "required": ["element_id", "option"]}},
+    {"name": "hover", "description": "Move the mouse over an element (menus, tooltips).",
+     "parameters": {"type": "object", "properties": {"element_id": _ID}, "required": ["element_id"]}},
+    {"name": "press_key", "description": "Press a keyboard key, e.g. Enter, Escape, Tab, ArrowDown.",
+     "parameters": {"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]}},
+    {"name": "scroll", "description": "Scroll the page one screen.",
+     "parameters": {"type": "object", "properties": {"direction": {"type": "string", "enum": ["up", "down"]}},
+                      "required": ["direction"]}},
+    {"name": "go_back", "description": "Browser back button.",
+     "parameters": {"type": "object", "properties": {}}},
+    {"name": "wait", "description": "Wait for the page to update (max 10s).",
+     "parameters": {"type": "object", "properties": {"seconds": {"type": "number"}}, "required": ["seconds"]}},
+    {"name": "screenshot", "description": "Get an image of the current viewport for visual checks.",
+     "parameters": {"type": "object", "properties": {}}},
+    {"name": "finish", "description": "Record the final verdict. Call exactly once, at the end.",
+     "parameters": {"type": "object", "properties": {
+         "verdict": {"type": "string", "enum": ["PASS", "FAIL", "BLOCKED"]},
+         "summary": {"type": "string", "description": "2-4 sentences: what was tested and what happened."},
+         "checks": {"type": "array", "description": "One entry per expected result in the test case.", "items": {
+             "type": "object", "properties": {
+                 "expected": {"type": "string"}, "actual": {"type": "string"},
+                 "passed": {"type": "boolean"},
+                 "evidence": {"type": "string", "description": "Exact quoted text, element state, URL or event."}},
+             "required": ["expected", "actual", "passed", "evidence"]}},
+         "bugs": {"type": "array", "items": {
+             "type": "object", "properties": {
+                 "title": {"type": "string"},
+                 "severity": {"type": "string", "enum": ["critical", "major", "minor", "trivial"]},
+                 "steps_to_reproduce": {"type": "array", "items": {"type": "string"}},
+                 "expected": {"type": "string"}, "actual": {"type": "string"}},
+             "required": ["title", "severity", "steps_to_reproduce", "expected", "actual"]}}},
+         "required": ["verdict", "summary", "checks"]}},
+]
+
+
+EXPLORE_PROMPT = """You are an experienced exploratory QA tester. Nobody gave you a script: your job is to find real bugs in a web application by operating a real browser through tools.
+
+How you work:
+- After every action you receive a fresh observation: URL, interactive elements as [id] entries, visible text, and any new console errors, failed network requests or dialogs. Act on elements by their [id] from the LATEST observation only.
+- Each tool result ends with how many actions you have left. Spend them on the focus area you were given; map the main navigation briefly first.
+- Call `screenshot` now and then to check layout, and whenever text alone can't show the problem.
+- Navigate by clicking, like a human. `navigate` only to the start URL or to URLs shown on the page. Never guess record ids or URLs, and never open API endpoints. If a step can't be done through the UI, that is a finding: report it and move on or finish.
+- Elements marked (clickable) are rows, cards or tiles that open something when clicked.
+
+What to try (like a human tester would):
+- Forms: submit empty; invalid formats (bad email, letters in number fields, negative numbers, dates in the past); boundaries (0, 1, very large); very long input (300+ characters); special characters (quotes, <b>tags</b>, emoji). Check the validation messages make sense.
+- Navigation: every menu item and link in the focus area, browser back, refresh-like revisits, pagination, search and filters with no results.
+- Consistency: totals, counts, prices, dates and names that disagree between pages. Recompute arithmetic yourself.
+- Feedback: buttons that do nothing, missing loading/success/error messages, broken text or untranslated keys, broken images, layout overlap.
+
+Reporting:
+- Call `report_bug` the moment you find a bug, before moving on. One call per distinct bug.
+- Evidence must be concrete: quote exact on-page text, element state, URL, or event. Never report what you did not observe.
+- You don't know the business rules. If something looks wrong but could be intended, still report it, use severity "minor" and say "possibly intended" in `actual`.
+- Console errors and failed requests are logged automatically. Only `report_bug` them if you can tie them to an action you took or they visibly affect the user.
+
+Hard safety rules (this is a shared staging environment):
+- Stay on the site under test. Do not log out.
+- Do not delete, cancel, refund, pay, place orders, send emails/messages/invitations, change passwords or security/account settings, or change anything that affects other users.
+- Filling forms to test validation is fine. Only press a final "create/save/submit" when the focus area explicitly allows creating test data.
+- If you land on a login or sign-in page or a CAPTCHA, stop at once: don't type into the form or test it, unless the focus is the login page itself. The site needs a saved login. Call `finish` with blocked=true and say "Not logged in".
+
+End by calling `finish` exactly once, before you run out of actions."""
+
+# Browser actions are shared by both modes; only the reporting tools differ.
+_BROWSER_TOOLS = [t for t in TOOLS if t["name"] != "finish"]
+
+EXPLORE_TOOLS = _BROWSER_TOOLS + [
+    {"name": "report_bug", "description": "Record one bug as soon as you find it. A screenshot of the current page is attached automatically.",
+     "parameters": {"type": "object", "properties": {
+         "title": {"type": "string", "description": "Short, specific: what is wrong, where."},
+         "severity": {"type": "string", "enum": ["critical", "major", "minor", "trivial"]},
+         "steps_to_reproduce": {"type": "array", "items": {"type": "string"}},
+         "expected": {"type": "string"}, "actual": {"type": "string"},
+         "evidence": {"type": "string", "description": "Exact quoted text, element state, URL or event."}},
+         "required": ["title", "severity", "steps_to_reproduce", "expected", "actual", "evidence"]}},
+    {"name": "finish", "description": "End the exploration. Call exactly once.",
+     "parameters": {"type": "object", "properties": {
+         "summary": {"type": "string", "description": "2-4 sentences: what you explored and the main findings."},
+         "areas_covered": {"type": "array", "items": {"type": "string"}},
+         "blocked": {"type": "boolean", "description": "True if you could not explore (login page, CAPTCHA, site down)."}},
+         "required": ["summary", "areas_covered"]}},
+]
+
+
+def _host(url: str) -> str:
+    return (urlparse(url).hostname or "").lower()
+
+
+def _mime(path: Path) -> str:
+    return "image/jpeg" if Path(path).suffix.lower() in (".jpg", ".jpeg") else "image/png"
+
+
+def _on_site(url: str, site_host: str) -> bool:
+    """The site under test, its subdomains, and blank/data pages count as on-site."""
+    host = _host(url)
+    return not host or host == site_host or host.endswith("." + site_host)
+
+
+@dataclass
+class Step:
+    n: int
+    action: str
+    args: dict
+    result: str
+    screenshot: str | None = None
+    thought: str = ""
+
+
+@dataclass
+class CaseResult:
+    case: TestCase
+    model: str
+    verdict: str = "BLOCKED"
+    summary: str = ""
+    checks: list = field(default_factory=list)
+    bugs: list = field(default_factory=list)
+    steps: list[Step] = field(default_factory=list)
+    events: list = field(default_factory=list)
+    input_tokens: int = 0
+    output_tokens: int = 0
+    duration_s: float = 0.0
+    error: str | None = None
+
+
+def _compact(messages: list, keep_last: int = 2) -> None:
+    """Drop page observations and images from older turns to keep the context small.
+
+    Each tool result is "action result" + OBS_SEP + observation. Old turns keep
+    only the action result, so the agent still remembers what it did. The
+    messages after the last `keep_last` assistant replies are left untouched.
+    """
+    assistant_idx = [i for i, m in enumerate(messages) if m["role"] == "assistant"]
+    if len(assistant_idx) < keep_last:
+        return
+    for m in messages[:assistant_idx[-keep_last]]:
+        content = m.get("content")
+        if m["role"] == "tool" and isinstance(content, str) and OBS_SEP in content:
+            m["content"] = content.split(OBS_SEP, 1)[0] + "\n\n[old observation trimmed]"
+        elif m["role"] == "user" and isinstance(content, list):
+            if any(part.get("type") == "image_url" for part in content):
+                m["content"] = "[old screenshot trimmed]"
+            elif len(content) > 1:  # the first message: keep the test case, drop the initial observation
+                m["content"] = content[:1]
+
+
+def run_case(
+    case: TestCase,
+    artifacts_dir,
+    client: LLMClient,
+    max_steps: int = 30,
+    headless: bool = True,
+    always_vision: bool = False,
+    on_step: Callable[[Step], None] | None = None,
+    browser_factory: Callable[..., Browser] = Browser,   # tests swap in a fake browser
+    explore: bool = False,
+    session: Path | None = None,
+    on_bug: Callable[[dict], None] | None = None,
+    should_stop: Callable[[], bool] | None = None,      # the UI's Cancel button; checked between steps
+) -> CaseResult:
+    """Run one scripted test case, or (explore=True) explore case.url freely and report bugs.
+
+    Both modes share this loop; explore mode swaps the prompt and the reporting
+    tools and keeps the agent on the site under test.
+    """
+    result = CaseResult(case=case, model=f"{client.provider}:{client.model}")
+    started = time.time()
+    # Every model call costs money, so cap calls too, not only browser steps:
+    # a model that keeps sending broken tool calls would otherwise loop forever.
+    max_calls = max_steps + 10
+    tools = EXPLORE_TOOLS if explore else TOOLS
+    site_host = _host(case.url)
+
+    with browser_factory(artifacts_dir, headless=headless, session=session) as browser:
+        try:
+            first = browser.execute("navigate", {"url": case.url})
+            intro = (f"Explore this web application and find bugs. You have {max_steps} actions.\n\n"
+                     f"<focus>\n{case.body}\n</focus>" if explore else
+                     f"Run this test case.\n\n<test_case>\n{case.body}\n</test_case>")
+            messages = [
+                {"role": "system", "content": EXPLORE_PROMPT if explore else SYSTEM_PROMPT},
+                {"role": "user", "content": [
+                    {"type": "text", "text": intro},
+                    {"type": "text", "text": f"{first}{OBS_SEP}{browser.observe()}"},
+                ]},
+            ]
+
+            finished = False
+            nudged = False
+            calls = 0
+            while len(result.steps) < max_steps and calls < max_calls and not finished:
+                if should_stop and should_stop():
+                    result.summary = f"Cancelled by the user after {len(result.steps)} step(s)."
+                    break
+                _compact(messages)
+                reply = client.chat(messages, tools)
+                calls += 1
+                result.input_tokens += reply.input_tokens
+                result.output_tokens += reply.output_tokens
+                messages.append(reply.message)
+                thought = reply.text
+
+                if not reply.tool_calls:
+                    if nudged:
+                        result.summary = thought or "Agent stopped without a verdict."
+                        break
+                    nudged = True
+                    messages.append({"role": "user", "content": "Continue using the tools. Call `finish` when done."})
+                    continue
+
+                images = []  # screenshots can't go inside a tool message in this format; sent after
+                for tc in reply.tool_calls:
+                    if tc.args is None:
+                        # The format requires an answer to every tool call, so reply with the error.
+                        messages.append({"role": "tool", "tool_call_id": tc.id, "content":
+                                         f"ERROR: arguments for {tc.name} were not valid JSON: {tc.raw_args[:200]}"})
+                        continue
+
+                    if tc.name == "finish":
+                        result.summary = tc.args.get("summary", "")
+                        if explore:
+                            areas = tc.args.get("areas_covered") or []
+                            if areas:
+                                result.summary += " Areas covered: " + "; ".join(areas) + "."
+                            # No expected results to compare against, so the verdict just says
+                            # whether the exploration found anything.
+                            result.verdict = ("BLOCKED" if tc.args.get("blocked")
+                                              else "FAIL" if result.bugs else "PASS")
+                        else:
+                            result.verdict = tc.args.get("verdict", "BLOCKED")
+                            result.checks = tc.args.get("checks", [])
+                            result.bugs = tc.args.get("bugs", [])
+                        finished = True
+                        break
+
+                    if tc.name == "report_bug":
+                        # Saved right away, so a bug isn't lost if the budget runs out later.
+                        shot_path, _ = browser.screenshot(f"bug_{len(result.bugs) + 1:02d}.png")
+                        bug = {**tc.args, "url": browser.url, "screenshot": shot_path.name}
+                        result.bugs.append(bug)
+                        if on_bug:
+                            on_bug(bug)
+                        messages.append({"role": "tool", "tool_call_id": tc.id,
+                                         "content": f"Bug #{len(result.bugs)} recorded. Keep exploring."})
+                        continue
+
+                    if explore and tc.name == "navigate" and not _on_site(tc.args.get("url", ""), site_host):
+                        messages.append({"role": "tool", "tool_call_id": tc.id, "content":
+                                         f"ERROR: refused, {tc.args.get('url')} is outside the site under test ({site_host})."})
+                        continue
+
+                    n = len(result.steps) + 1
+                    action_result = browser.execute(tc.name, tc.args)
+                    if explore and not _on_site(browser.url, site_host):
+                        action_result += (f"\nWARNING: this left the site under test ({_host(browser.url)}). "
+                                          "Use go_back now.")
+                    shot_path, shot_b64 = browser.screenshot(f"step_{n:02d}.jpg")
+                    content = f"{action_result}{OBS_SEP}{browser.observe()}"
+                    content += f"\n\n[actions left: {max_steps - n}]"
+                    messages.append({"role": "tool", "tool_call_id": tc.id, "content": content})
+                    if tc.name == "screenshot" or always_vision:
+                        images.append((n, shot_b64, _mime(shot_path)))
+
+                    step = Step(n, tc.name, dict(tc.args), action_result, shot_path.name, thought)
+                    thought = ""  # attach the reasoning to the first action of the turn only
+                    result.steps.append(step)
+                    if on_step:
+                        on_step(step)
+
+                if images and not finished:
+                    n, b64, mime = images[-1]  # only the latest view matters
+                    messages.append({"role": "user", "content": [
+                        {"type": "text", "text": f"Screenshot after step {n}:"},
+                        {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+                    ]})
+
+            if not finished and not result.summary:
+                result.summary = (f"Step limit ({max_steps}) reached before the agent finished."
+                                  if len(result.steps) >= max_steps else
+                                  f"Model call limit ({max_calls}) reached; the model kept sending unusable tool calls.")
+            if explore and not finished and result.bugs:
+                result.verdict = "FAIL"  # ran out of budget, but the bugs it found still count
+        except LLMError as e:
+            result.error = f"Model API error: {e}"
+            result.summary = result.error
+        except Exception as e:  # keep the run going for other cases; the report shows what broke
+            result.error = f"{type(e).__name__}: {e}"
+            result.summary = result.error
+        finally:
+            result.events = list(browser.events)
+
+    result.duration_s = round(time.time() - started, 1)
+    return result

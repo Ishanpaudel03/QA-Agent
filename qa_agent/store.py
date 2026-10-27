@@ -1,0 +1,302 @@
+"""Saved history for the web UI: targets, chats, runs, steps and bugs.
+
+Everything lives in one SQLite file (SQLite ships with Python, so no new
+dependency). The web server reads from it while the agent writes to it from a
+background thread, so each operation opens its own short-lived connection and
+the database runs in WAL mode, where readers don't wait for the writer.
+
+Rules kept throughout:
+- Values always go in as `?` parameters, never pasted into the SQL text.
+- Column names for updates come from fixed allow-lists, never from the caller.
+- Schema changes are added to MIGRATIONS, never edited in place.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .report import SEVERITY_ORDER
+
+# Each entry upgrades the schema by one version. SQLite remembers the last
+# applied version in `PRAGMA user_version`, so an old database file is upgraded
+# on open instead of being deleted. Append new entries; never edit old ones.
+MIGRATIONS = [
+    """
+    CREATE TABLE targets (
+        id           INTEGER PRIMARY KEY,
+        name         TEXT NOT NULL,
+        base_url     TEXT NOT NULL,
+        rules        TEXT NOT NULL DEFAULT '',   -- business rules and limits, given to the agent
+        session_path TEXT,                        -- saved login from the "Log in" button
+        created_at   TEXT NOT NULL
+    );
+    CREATE TABLE conversations (
+        id         INTEGER PRIMARY KEY,
+        target_id  INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
+        title      TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE runs (
+        id              INTEGER PRIMARY KEY,
+        conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        mode            TEXT NOT NULL CHECK (mode IN ('explore', 'run')),
+        goal            TEXT NOT NULL,
+        model           TEXT NOT NULL,
+        status          TEXT NOT NULL DEFAULT 'queued'
+                        CHECK (status IN ('queued', 'running', 'done', 'error', 'cancelled')),
+        verdict         TEXT,
+        summary         TEXT NOT NULL DEFAULT '',
+        error           TEXT,
+        input_tokens    INTEGER NOT NULL DEFAULT 0,
+        output_tokens   INTEGER NOT NULL DEFAULT 0,
+        run_dir         TEXT,                     -- where screenshots and reports were written
+        created_at      TEXT NOT NULL,
+        finished_at     TEXT
+    );
+    CREATE TABLE messages (
+        id              INTEGER PRIMARY KEY,
+        conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        role            TEXT NOT NULL CHECK (role IN ('user', 'agent')),
+        content         TEXT NOT NULL,
+        run_id          INTEGER REFERENCES runs(id) ON DELETE SET NULL,
+        created_at      TEXT NOT NULL
+    );
+    CREATE TABLE steps (
+        id         INTEGER PRIMARY KEY,
+        run_id     INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        n          INTEGER NOT NULL,
+        action     TEXT NOT NULL,
+        args       TEXT NOT NULL DEFAULT '{}',    -- JSON
+        result     TEXT NOT NULL DEFAULT '',
+        thought    TEXT NOT NULL DEFAULT '',
+        screenshot TEXT,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE bugs (
+        id                 INTEGER PRIMARY KEY,
+        run_id             INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        source             TEXT NOT NULL DEFAULT 'agent' CHECK (source IN ('agent', 'auto')),
+        severity           TEXT NOT NULL DEFAULT 'unrated',
+        title              TEXT NOT NULL,
+        steps_to_reproduce TEXT NOT NULL DEFAULT '[]',   -- JSON list of strings
+        expected           TEXT NOT NULL DEFAULT '',
+        actual             TEXT NOT NULL DEFAULT '',
+        evidence           TEXT NOT NULL DEFAULT '',
+        url                TEXT NOT NULL DEFAULT '',
+        screenshot         TEXT,
+        created_at         TEXT NOT NULL
+    );
+    -- The UI's main lookups: a chat's messages and runs, a run's steps and bugs.
+    CREATE INDEX idx_messages_conversation ON messages(conversation_id, id);
+    CREATE INDEX idx_runs_conversation     ON runs(conversation_id, id);
+    CREATE INDEX idx_steps_run             ON steps(run_id, n);
+    CREATE INDEX idx_bugs_run              ON bugs(run_id);
+    """,
+    # 2: each run remembers whether its browser window is visible ("Show browser" in the UI).
+    """
+    ALTER TABLE runs ADD COLUMN headed INTEGER NOT NULL DEFAULT 0 CHECK (headed IN (0, 1));
+    """,
+]
+
+# The only columns callers may change after creation.
+_TARGET_FIELDS = {"name", "base_url", "rules", "session_path"}
+_RUN_FIELDS = {"status", "verdict", "summary", "error", "input_tokens", "output_tokens",
+               "run_dir", "finished_at"}
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _set_clause(fields: dict, allowed: set[str]) -> str:
+    unknown = set(fields) - allowed
+    if unknown:
+        raise ValueError(f"cannot update field(s): {', '.join(sorted(unknown))}")
+    return ", ".join(f"{name} = ?" for name in fields)  # names checked above; values stay parameters
+
+
+class Store:
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._conn() as db:
+            db.execute("PRAGMA journal_mode = WAL")  # stored in the file, so set once is enough
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            for number, script in enumerate(MIGRATIONS[version:], start=version + 1):
+                db.executescript(script)
+                db.execute(f"PRAGMA user_version = {number}")  # PRAGMA can't take parameters; number is ours
+
+    @contextmanager
+    def _conn(self):
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys = ON")  # off by default in SQLite, per connection
+        try:
+            with db:  # commits on success, rolls back on an exception
+                yield db
+        finally:
+            db.close()
+
+    def _insert(self, table: str, row: dict) -> dict:
+        cols = ", ".join(row)
+        marks = ", ".join("?" for _ in row)
+        with self._conn() as db:
+            cur = db.execute(f"INSERT INTO {table} ({cols}) VALUES ({marks})", list(row.values()))
+            return dict(db.execute(f"SELECT * FROM {table} WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+    def _one(self, sql: str, params=()) -> dict | None:
+        with self._conn() as db:
+            row = db.execute(sql, params).fetchone()
+            return dict(row) if row else None
+
+    def _all(self, sql: str, params=()) -> list[dict]:
+        with self._conn() as db:
+            return [dict(r) for r in db.execute(sql, params)]
+
+    # ---------- targets ----------
+
+    def create_target(self, name: str, base_url: str, rules: str = "", session_path: str | None = None) -> dict:
+        return self._insert("targets", {"name": name, "base_url": base_url, "rules": rules,
+                                        "session_path": session_path, "created_at": _now()})
+
+    def get_target(self, target_id: int) -> dict | None:
+        return self._one("SELECT * FROM targets WHERE id = ?", (target_id,))
+
+    def list_targets(self) -> list[dict]:
+        return self._all("SELECT * FROM targets ORDER BY name COLLATE NOCASE")
+
+    def update_target(self, target_id: int, **fields) -> dict | None:
+        if fields:
+            with self._conn() as db:
+                db.execute(f"UPDATE targets SET {_set_clause(fields, _TARGET_FIELDS)} WHERE id = ?",
+                           [*fields.values(), target_id])
+        return self.get_target(target_id)
+
+    # ---------- conversations and messages ----------
+
+    def create_conversation(self, target_id: int, title: str) -> dict:
+        now = _now()
+        return self._insert("conversations", {"target_id": target_id, "title": title,
+                                              "created_at": now, "updated_at": now})
+
+    def get_conversation(self, conversation_id: int) -> dict | None:
+        return self._one("SELECT * FROM conversations WHERE id = ?", (conversation_id,))
+
+    def list_conversations(self) -> list[dict]:
+        """Newest activity first, with the target's name and the bug count for the sidebar."""
+        return self._all("""
+            SELECT c.*, t.name AS target_name,
+                   (SELECT COUNT(*) FROM bugs b JOIN runs r ON r.id = b.run_id
+                     WHERE r.conversation_id = c.id AND b.source = 'agent') AS bug_count
+              FROM conversations c JOIN targets t ON t.id = c.target_id
+             ORDER BY c.updated_at DESC, c.id DESC""")
+
+    def rename_conversation(self, conversation_id: int, title: str) -> dict | None:
+        with self._conn() as db:
+            db.execute("UPDATE conversations SET title = ? WHERE id = ?", (title, conversation_id))
+        return self.get_conversation(conversation_id)
+
+    def delete_conversation(self, conversation_id: int) -> list[int]:
+        """Delete a chat with its messages, runs, steps and bugs (cascade).
+
+        Returns the deleted run ids so the caller can remove their screenshot folders.
+        """
+        with self._conn() as db:
+            run_ids = [r[0] for r in db.execute("SELECT id FROM runs WHERE conversation_id = ?",
+                                                (conversation_id,))]
+            db.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
+        return run_ids
+
+    def add_message(self, conversation_id: int, role: str, content: str, run_id: int | None = None) -> dict:
+        msg = self._insert("messages", {"conversation_id": conversation_id, "role": role,
+                                        "content": content, "run_id": run_id, "created_at": _now()})
+        with self._conn() as db:
+            db.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (msg["created_at"], conversation_id))
+        return msg
+
+    def list_messages(self, conversation_id: int) -> list[dict]:
+        return self._all("SELECT * FROM messages WHERE conversation_id = ? ORDER BY id", (conversation_id,))
+
+    # ---------- runs and steps ----------
+
+    def create_run(self, conversation_id: int, mode: str, goal: str, model: str, headed: bool = False) -> dict:
+        return self._insert("runs", {"conversation_id": conversation_id, "mode": mode, "goal": goal,
+                                     "model": model, "headed": int(headed), "created_at": _now()})
+
+    def get_run(self, run_id: int) -> dict | None:
+        return self._one("SELECT * FROM runs WHERE id = ?", (run_id,))
+
+    def list_runs(self, conversation_id: int) -> list[dict]:
+        return self._all("SELECT * FROM runs WHERE conversation_id = ? ORDER BY id", (conversation_id,))
+
+    def update_run(self, run_id: int, **fields) -> dict | None:
+        if fields:
+            with self._conn() as db:
+                db.execute(f"UPDATE runs SET {_set_clause(fields, _RUN_FIELDS)} WHERE id = ?",
+                           [*fields.values(), run_id])
+        return self.get_run(run_id)
+
+    def mark_interrupted_runs(self) -> int:
+        """Runs left queued or running by a server that stopped can never finish; say so."""
+        with self._conn() as db:
+            cur = db.execute(
+                "UPDATE runs SET status = 'error', error = 'The server stopped before this run finished.', "
+                "finished_at = ? WHERE status IN ('queued', 'running')", (_now(),))
+            return cur.rowcount
+
+    def add_step(self, run_id: int, n: int, action: str, args: dict, result: str,
+                 thought: str = "", screenshot: str | None = None) -> dict:
+        step = self._insert("steps", {"run_id": run_id, "n": n, "action": action, "args": json.dumps(args),
+                                      "result": result, "thought": thought, "screenshot": screenshot,
+                                      "created_at": _now()})
+        step["args"] = args
+        return step
+
+    def list_steps(self, run_id: int) -> list[dict]:
+        steps = self._all("SELECT * FROM steps WHERE run_id = ? ORDER BY n", (run_id,))
+        for s in steps:
+            s["args"] = json.loads(s["args"])
+        return steps
+
+    # ---------- bugs ----------
+
+    def add_bug(self, run_id: int, bug: dict, source: str = "agent") -> dict:
+        """Save one bug as the agent reported it (the shape of report_bug / finish.bugs)."""
+        row = self._insert("bugs", {
+            "run_id": run_id, "source": source,
+            "severity": bug.get("severity") or "unrated",
+            "title": bug.get("title") or "(untitled)",
+            "steps_to_reproduce": json.dumps(bug.get("steps_to_reproduce") or []),
+            "expected": bug.get("expected", ""), "actual": bug.get("actual", ""),
+            "evidence": bug.get("evidence", ""), "url": bug.get("url", ""),
+            "screenshot": bug.get("screenshot"), "created_at": _now(),
+        })
+        row["steps_to_reproduce"] = bug.get("steps_to_reproduce") or []
+        return row
+
+    def list_bugs(self, conversation_id: int | None = None, run_id: int | None = None,
+                  severity: str | None = None) -> list[dict]:
+        """Bugs for one chat or one run, most severe first, oldest first within a severity."""
+        where, params = [], []
+        if conversation_id is not None:
+            where.append("r.conversation_id = ?")
+            params.append(conversation_id)
+        if run_id is not None:
+            where.append("b.run_id = ?")
+            params.append(run_id)
+        if severity is not None:
+            where.append("b.severity = ?")
+            params.append(severity)
+        sql = ("SELECT b.*, r.conversation_id FROM bugs b JOIN runs r ON r.id = b.run_id"
+               + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY b.id")
+        bugs = self._all(sql, params)
+        for b in bugs:
+            b["steps_to_reproduce"] = json.loads(b["steps_to_reproduce"])
+        rank = {s: i for i, s in enumerate(SEVERITY_ORDER)}
+        bugs.sort(key=lambda b: rank.get(b["severity"], len(rank)))  # stable: keeps id order within a severity
+        return bugs

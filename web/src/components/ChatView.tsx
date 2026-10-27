@@ -1,0 +1,251 @@
+import { Fragment, useEffect, useRef, useState } from "react";
+import { api, type ConversationDetail, type RunMode } from "../api";
+import { RunCard } from "./RunCard";
+
+interface Props {
+  detail: ConversationDetail;
+  apiKeySet: boolean;
+  bugCount: number;
+  onReload: () => void;        // reload this chat (messages, runs)
+  onActivity: () => void;      // live step/bug: refresh the bug log
+  onDeleted: () => void;
+  onEditTarget: () => void;
+  onToggleBugs: () => void;
+  onOpenImage: (url: string) => void;
+}
+
+const TEST_CASE_TEMPLATE = `# Title of the test
+url: (optional, defaults to the target's URL)
+
+## Steps
+1.
+
+## Expected
+- `;
+
+export function ChatView(props: Props) {
+  const { detail } = props;
+  const { conversation, target, messages, runs } = detail;
+  const scroller = useRef<HTMLDivElement>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  // Follow the conversation as it grows, unless the user scrolled up to read.
+  const nearBottom = () => {
+    const el = scroller.current;
+    return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+  };
+  const toBottom = () => { scroller.current?.scrollTo({ top: scroller.current.scrollHeight }); };
+  // Block body on both, so neither ever returns a value: React calls an effect's
+  // return as its cleanup, and would crash if that value isn't a function. (Browser
+  // extensions can make scrollTo return a non-undefined value.)
+  useEffect(() => { toBottom(); }, [conversation.id, messages.length]);
+
+  const runsById = new Map(runs.map((r) => [r.id, r]));
+
+  async function remove() {
+    await api.deleteConversation(conversation.id);
+    props.onDeleted();
+  }
+
+  return (
+    <main className="chat">
+      <header className="chat-head">
+        <div className="chat-title">
+          <h1>{conversation.title}</h1>
+          <button className="target-link" onClick={props.onEditTarget} title="Edit target">
+            {target.name} · <span className="muted">{target.base_url}</span>
+            <span className={target.logged_in ? "login-dot on" : "login-dot"}>
+              {target.logged_in ? "session saved" : "no saved login"}
+            </span>
+          </button>
+        </div>
+        <div className="chat-actions">
+          <button className="btn small ghost bugs-toggle" onClick={props.onToggleBugs}>
+            Bugs ({props.bugCount})
+          </button>
+          {confirmDelete ? (
+            <>
+              <button className="btn small danger" onClick={remove}>Delete chat and its screenshots</button>
+              <button className="btn small ghost" onClick={() => setConfirmDelete(false)}>Keep</button>
+            </>
+          ) : (
+            <button className="btn small ghost" onClick={() => setConfirmDelete(true)}>Delete</button>
+          )}
+        </div>
+      </header>
+
+      <div className="messages" ref={scroller}>
+        {messages.length === 0 && (
+          <div className="empty-chat">
+            <h2>What should the agent test on {target.name}?</h2>
+            <p><b>Explore</b>: name an area and the rules, e.g. "The invoices page. Creating test invoices is allowed; don't pay or refund."</p>
+            <p><b>Test case</b>: write steps and expected results; each expected result becomes a check with evidence.</p>
+          </div>
+        )}
+        {messages.map((m) => {
+          const run = m.role === "user" && m.run_id ? runsById.get(m.run_id) : undefined;
+          return (
+            <Fragment key={m.id}>
+              <div className={`msg ${m.role}`}>
+                <div className="bubble"><RichText text={m.content} /></div>
+                <time>{new Date(m.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
+              </div>
+              {run && (
+                <RunCard
+                  run={run}
+                  onOpenImage={props.onOpenImage}
+                  onActivity={() => {
+                    const follow = nearBottom();
+                    props.onActivity();
+                    if (follow) requestAnimationFrame(toBottom);
+                  }}
+                  onFinished={props.onReload}
+                />
+              )}
+            </Fragment>
+          );
+        })}
+      </div>
+
+      {!target.logged_in && <LoginBar targetId={target.id} onLoggedIn={props.onReload} />}
+      <Composer
+        conversationId={conversation.id}
+        apiKeySet={props.apiKeySet}
+        onSent={props.onReload}
+      />
+    </main>
+  );
+}
+
+/** Shown while the site has no saved login: without one, the agent stops at the login page. */
+function LoginBar({ targetId, onLoggedIn }: { targetId: number; onLoggedIn: () => void }) {
+  const [waiting, setWaiting] = useState(false);
+  const [error, setError] = useState("");
+
+  async function login() {
+    setWaiting(true);
+    setError("");
+    try {
+      await api.login(targetId);
+      onLoggedIn();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setWaiting(false);
+    }
+  }
+
+  return (
+    <div className="login-bar" role="status">
+      <p>
+        {waiting
+          ? "A browser window is open on your computer. Log in there (CAPTCHA included); this updates when you're past the login page."
+          : error || "This site has no saved login, so the agent will stop at the login page. You log in once; the agent never sees your password."}
+      </p>
+      <button className="btn small primary" onClick={login} disabled={waiting}>
+        {waiting ? "Waiting for login…" : "Log in now"}
+      </button>
+    </div>
+  );
+}
+
+const SHOW_BROWSER_KEY = "qa-agent.showBrowser";
+
+function readShowBrowser(): boolean {
+  try {
+    return localStorage.getItem(SHOW_BROWSER_KEY) !== "false"; // on unless switched off before
+  } catch {
+    return true;
+  }
+}
+
+function Composer({ conversationId, apiKeySet, onSent }: { conversationId: number; apiKeySet: boolean; onSent: () => void }) {
+  const [mode, setMode] = useState<RunMode>("explore");
+  const [showBrowser, setShowBrowser] = useState(readShowBrowser);
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+
+  async function send() {
+    if (!text.trim() || sending) return;
+    setSending(true);
+    setError("");
+    try {
+      await api.send(conversationId, text, mode, showBrowser);
+      setText("");
+      onSent();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    // Test cases are multi-line, so there Enter makes a new line and Ctrl/⌘+Enter sends.
+    const sendKey = mode === "explore" ? e.key === "Enter" && !e.shiftKey : e.key === "Enter" && (e.metaKey || e.ctrlKey);
+    if (sendKey) {
+      e.preventDefault();
+      send();
+    }
+  }
+
+  return (
+    <form className="composer" onSubmit={(e) => { e.preventDefault(); send(); }}>
+      {!apiKeySet && <p className="warn">No API key found for the selected provider. Add it to .env and restart the server.</p>}
+      {error && <p className="warn" role="alert">{error}</p>}
+      <div className="composer-row">
+        <div className="segmented" role="radiogroup" aria-label="Mode">
+          {(["explore", "run"] as const).map((m) => (
+            <button key={m} type="button" role="radio" aria-checked={mode === m}
+              className={mode === m ? "on" : ""} onClick={() => setMode(m)}>
+              {m === "explore" ? "Explore" : "Test case"}
+            </button>
+          ))}
+        </div>
+        <label className="switch" title="Open a visible Chrome window for this run, so you can watch the agent">
+          <input
+            id="show-browser"
+            type="checkbox"
+            checked={showBrowser}
+            onChange={(e) => {
+              setShowBrowser(e.target.checked);
+              try { localStorage.setItem(SHOW_BROWSER_KEY, String(e.target.checked)); } catch { /* private mode */ }
+            }}
+          />
+          Show browser
+        </label>
+        {mode === "run" && !text && (
+          <button type="button" className="btn small ghost" onClick={() => setText(TEST_CASE_TEMPLATE)}>Insert template</button>
+        )}
+      </div>
+      <div className="composer-row">
+        <textarea
+          id="composer-text"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={onKeyDown}
+          rows={mode === "run" ? 8 : 3}
+          placeholder={mode === "explore"
+            ? "What should the agent explore? Add any rules: what it may create, what it must not touch."
+            : "Write the test case: steps and expected results."}
+        />
+        <button className="btn primary" type="submit" disabled={!text.trim() || sending}>
+          {sending ? "Sending…" : "Send"}
+        </button>
+      </div>
+      <p className="hint">{mode === "explore" ? "Enter to send · Shift+Enter for a new line" : "Ctrl/⌘ + Enter to send"}</p>
+    </form>
+  );
+}
+
+/** Plain text with **bold** and line breaks; nothing else is interpreted, so no HTML can be injected. */
+function RichText({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
+        part.startsWith("**") && part.endsWith("**") ? <strong key={i}>{part.slice(2, -2)}</strong> : <Fragment key={i}>{part}</Fragment>,
+      )}
+    </>
+  );
+}

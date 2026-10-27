@@ -1,0 +1,229 @@
+# qa-agent
+
+**A manual QA engineer, powered by an LLM.** You describe what to test in plain English; the agent drives a real Chromium browser step by step, checks what it actually sees against what should happen, and reports bugs with evidence and screenshots — either from the terminal or a web UI with chat history and a live bug log.
+
+<p>
+<img alt="Python" src="https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white">
+<img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-React%2019-3178C6?logo=typescript&logoColor=white">
+<img alt="Playwright" src="https://img.shields.io/badge/Playwright-Chromium-2EAD33?logo=playwright&logoColor=white">
+<img alt="Tests" src="https://img.shields.io/badge/tests-55%20passing-1f7a4a">
+</p>
+
+![The qa-agent web UI: a chat drives the run in the centre, each step streams in with a screenshot, and verified bugs collect in a filterable, exportable log on the right.](docs/images/web-ui.png)
+
+> **Status:** working MVP. It finds real bugs on real staging sites. It is not a replacement for a human tester — every finding is a candidate backed by evidence you can check.
+
+---
+
+## What it does
+
+- **Tests any web app** — a staging site, an admin panel, a SaaS dashboard — by operating the browser the way a person would: clicking, typing, reading the screen.
+- **Two ways to work:** run a **written test case** (steps + expected results) or turn it loose in **explore mode** ("find bugs on the invoices page") with no script.
+- **Evidence, not vibes.** Every verdict quotes the exact on-page text, element state, URL, or network event. Screenshots are attached. Totals are recomputed.
+- **Catches what humans skim past:** console errors, failed/4xx/5xx requests, totals that don't add up, silent value changes, broken validation.
+- **Model-agnostic brain:** works with Google Gemini or any model on OpenRouter, selected by a flag. No vendor SDK — just plain HTTP.
+- **Safe on shared staging:** it never solves CAPTCHAs (you log in once by hand and it reuses the session), it's told to stay in scope, and the web server only answers on your own machine.
+
+---
+
+## How it works
+
+The core is a loop: **observe → think → act → observe**. The model never touches the site directly — it only reads a text description of the page and replies with a tool call, which the program carries out in the browser.
+
+```text
+1. Open the target URL                         ──► observation #0
+2. Model reads the task + observation, calls a tool, e.g. click(element_id=4)
+3. Browser runs the action, waits for the page to settle, takes a fresh observation
+4. Observation goes back to the model as the tool result            ──► back to step 2
+5. Model calls finish(verdict, checks, bugs)   (or report_bug as it goes)  ──► report
+```
+
+An **observation** is compact text, not an image — it's cheaper and more precise for reading prices and labels, and it works with models that can't see images:
+
+```text
+URL: https://shop.example.com/invoices/42
+Title: Invoices
+--- Interactive elements ---
+[1] a "Invoices" href=/invoices
+[4] button "Convert to order"
+[7] input[number] value="2" placeholder="Qty"
+[12] tr "INV-1  $50.17  Partially Paid" (clickable)
+--- Visible text ---
+Sub-Total $50.00   Discount -$5.00   Tax $5.18   Total $50.17
+--- New console / network / dialog events ---
+[network] PATCH /api/v2/invoices/42 -> HTTP 422
+```
+
+The model acts by element **id**; ids are reassigned on every observation so they always match the latest page. When a check needs visual judgement (layout, overlap, colour) the model calls `screenshot`, or you pass `--vision` to send an image every step.
+
+### Architecture
+
+```text
+            ┌─────────────────────────── Your machine ───────────────────────────┐
+  Browser   │   React UI (web/)                                                    │
+   tab  ───►│        │  JSON + Server-Sent Events                                  │
+            │        ▼                                                             │
+            │   FastAPI server (server.py)  ──►  RunManager worker thread (jobs.py)│
+            │        │  localhost only                     │  one run at a time    │
+            │        │                                     ▼                       │
+            │        │                            agent loop (agent.py) ───────────┼──► Chromium ──► site under test
+            │        │                                     │                       │   (Playwright)
+            │        ▼                                     ▼                       │
+            │   SQLite (store.py)  ◄───── steps/bugs ──────┘        llm.py ────────┼──► Gemini / OpenRouter
+            │   data/qa.db + screenshots                                           │     (chat-completions over HTTP)
+            └─────────────────────────────────────────────────────────────────────┘
+```
+
+Each module has one job, so any layer can be swapped without touching the others:
+
+| Module | Responsibility |
+|---|---|
+| `qa_agent/browser.py` | The only code that touches Playwright. Indexes page elements, runs actions, waits for slow pages, captures console/network/dialog events, takes screenshots. |
+| `qa_agent/agent.py` | The observe→act loop, the prompts and tool definitions, context trimming. |
+| `qa_agent/llm.py` | The only code that talks to a model provider. Plain `urllib` to the chat-completions endpoint; retries with backoff. |
+| `qa_agent/store.py` | SQLite history (targets, chats, runs, steps, bugs). Migrations; parameterized queries only. |
+| `qa_agent/jobs.py` | Runs the agent on a background worker thread and streams each step/bug to the UI. |
+| `qa_agent/server.py` | FastAPI routes; the localhost-only security guard; serves the built UI. |
+| `qa_agent/media.py` | Screenshot storage behind references, so cloud storage can be dropped in later. |
+| `qa_agent/report.py` | Renders `report.md`, `report.json`, `bugs.md`, `bugs.csv`. |
+| `web/src/` | The React UI: a typed API client, five components, one stylesheet. |
+
+Design decisions and the reasoning behind them live in [`docs/DECISIONS.md`](docs/DECISIONS.md); plain-language definitions of every technical term are in [`docs/GLOSSARY.md`](docs/GLOSSARY.md).
+
+---
+
+## Quickstart
+
+You need **Python 3.9+**, **Node.js 20+** (only for the web UI), and one API key:
+
+- **Gemini** — has a free tier: <https://aistudio.google.com/apikey>
+- **OpenRouter** — pay per token, many models: <https://openrouter.ai/keys>
+
+```bash
+# 1. Python environment
+python3 -m venv .venv
+source .venv/bin/activate                 # Windows: .venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+playwright install chromium
+
+# 2. API key(s) — copy the template and fill in what you use
+cp .env.example .env
+#   GEMINI_API_KEY=AIza...
+#   OPENROUTER_API_KEY=sk-or-...
+```
+
+`.env` is git-ignored, so keys are never committed. A shell `export` overrides the file.
+
+---
+
+## Using the web UI
+
+```bash
+cd web && npm install && npm run build && cd ..     # once, and after any UI change
+python -m qa_agent serve --provider openrouter      # then open http://localhost:8000
+```
+
+1. **Add a site** — its start URL and the rules the agent must follow (what it may create, what it must never touch).
+2. **Log in once** if the site needs it. A browser window opens on your computer; you solve the CAPTCHA, and the session is saved for that site. *The agent never sees your password.*
+3. **Start a chat** — **Explore** an area, or paste a **Test case**.
+4. **Watch it work** — each step streams in live with a screenshot; bugs collect in a filterable log you can export to CSV.
+
+A follow-up message in the same chat carries what earlier runs found, so the agent continues instead of re-reporting the same bugs.
+
+> **Working on the UI?** Run `npm run dev` in `web/` (hot reload on <http://localhost:5173>, proxies `/api` to the Python server) and keep `python -m qa_agent serve` running alongside. After editing UI code for production, rebuild **and restart the server** so both run the same version.
+
+---
+
+## Using the command line
+
+```bash
+# Run scripted test cases
+python -m qa_agent run cases/                                   # all demo cases
+python -m qa_agent run cases/02-cart-total-quantity.md --headed # watch the browser
+python -m qa_agent run cases/ --provider openrouter
+
+# Explore with no script
+python -m qa_agent explore https://staging.example.com/orders \
+    --goal "the orders page; creating test orders is allowed" --max-steps 40
+
+# Log in by hand once (CAPTCHA included); later runs reuse the session
+python -m qa_agent login "https://staging.example.com/auth/login"
+```
+
+On the bundled demo shop the result should be **PASS, FAIL, FAIL** (two bugs are planted on purpose). The process exit code is `0` only if every case passed, so it can gate a CI job.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--provider` | `gemini` | `gemini` or `openrouter` |
+| `--model` | provider default | e.g. `google/gemini-3.8-flash` on OpenRouter |
+| `--max-steps` | 30 (run) / 40 (explore) | action budget per run |
+| `--headed` | off | show the browser window |
+| `--vision` | off | send a screenshot with every step |
+
+Every run writes `runs/<timestamp>/`: a per-case `report.md` + `report.json`, a run `summary.md`, and a combined `bugs.md` + `bugs.csv` (sorted by severity, ready to import into Jira/ClickUp).
+
+---
+
+## Writing a test case
+
+A test case is a plain Markdown file a human could also follow:
+
+```markdown
+# Cart total accounts for quantity
+url: https://shop.example.com         # or a path relative to this file
+
+Any context: test credentials, data to use, things to avoid.
+
+## Steps
+1. Add the T-Shirt to the cart twice.
+2. Open the cart.
+
+## Expected
+- The cart shows the T-Shirt with quantity 2.      ← each bullet becomes one checked result
+- The total is $40.00.
+```
+
+Write expected results that can be **observed**: "the total shows $40.00" works; "checkout works well" does not. The agent is only as precise as the oracle you give it.
+
+---
+
+## Security & safety
+
+- **CAPTCHAs are never automated.** A human logs in once; the agent reuses the saved session. It never handles your password or bypasses a security control.
+- **Secrets stay local.** API keys live in a git-ignored `.env`; the session file is git-ignored and readable only by your user. Neither is ever sent to the model or the browser page.
+- **The web server is localhost-only** and rejects requests with a foreign `Host` or `Origin` (defends against DNS-rebinding and cross-site requests that could spend your API credit).
+- **Untrusted input stays data.** Text from the tested site is never rendered as HTML, never built into SQL, and CSV cells can't become spreadsheet formulas.
+- **In-scope by instruction.** The agent is told not to log out, delete, pay, or change settings. That's a prompt, not a sandbox — **point it at staging with a test account.**
+
+---
+
+## Testing
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+55 tests, no API key or network needed — the model and (for most tests) the browser are faked, so they're fast and free. One test drives real Chromium through the demo shop and is skipped if Playwright isn't installed.
+
+---
+
+## Limitations (it's an MVP)
+
+- **Non-deterministic** — rerun a failure before filing it; every verdict cites evidence so you can verify it.
+- **Cost & speed** — each step is one model call, and on JavaScript-heavy sites each action waits for the page to settle, so a staging run is minutes, not seconds.
+- **Not covered** — iframes (including CAPTCHAs), shadow DOM, file uploads, drag-and-drop, native mobile apps.
+- **One run at a time** in the web UI; others queue. Cancel takes effect after the current step.
+- **Model quality varies** — cheaper models occasionally send malformed tool calls (handled and retried) or stop early.
+
+---
+
+## Tech stack
+
+**Agent:** Python 3.9+, Playwright (Chromium). **Model:** Gemini or OpenRouter over the chat-completions HTTP API — no vendor SDK. **Backend:** FastAPI + Uvicorn, SQLite. **Frontend:** React 19 + TypeScript (strict), built with Vite. **Dependencies kept deliberately few** — no ORM, no state-management library, no UI kit.
+
+## Roadmap
+
+- Report bugs straight to ClickUp / Jira / GitHub Issues.
+- Retry-on-fail to flag flaky verdicts; cost-per-run in dollars.
+- Parallel runs in Docker; a GitHub Actions workflow on pull requests.
+- Export a stable run as a deterministic Playwright script.

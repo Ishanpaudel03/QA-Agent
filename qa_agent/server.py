@@ -1,0 +1,307 @@
+"""The HTTP API behind the web UI.
+
+    python -m qa_agent serve          → http://localhost:8000  (API docs at /docs)
+
+Routes only translate HTTP to calls on the store and the run manager; the
+logic lives in store.py (history), jobs.py (runs) and agent.py (testing).
+
+The server answers on this computer only. A page on any other website you
+visit could otherwise send requests to localhost:8000 and spend your API
+credit, so `local_only` refuses requests whose Host or Origin isn't local.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import os
+import threading
+from pathlib import Path
+from typing import Callable, Literal, Optional
+from urllib.parse import urlparse
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel, Field, field_validator
+
+from .jobs import RunManager, public_bug, public_step
+from .llm import PROVIDERS
+from .media import LocalMedia
+from .store import Store
+
+LOCAL_NAMES = {"127.0.0.1", "localhost", "::1"}
+CSV_COLUMNS = ["id", "severity", "source", "title", "run_id", "url", "steps_to_reproduce",
+               "expected", "actual", "evidence", "screenshot_url", "created_at"]
+
+
+# ---------- request bodies (validated by FastAPI before a route runs) ----------
+
+def _check_url(value: str) -> str:
+    scheme = urlparse(value).scheme.lower()
+    if scheme not in ("http", "https", "file"):
+        raise ValueError("must start with http://, https:// or file://")
+    return value
+
+
+class TargetIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    base_url: str = Field(min_length=1, max_length=2000)
+    rules: str = Field("", max_length=20000)
+
+    @field_validator("base_url")
+    @classmethod
+    def _url(cls, v: str) -> str:
+        return _check_url(v.strip())
+
+
+class TargetPatch(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
+    base_url: Optional[str] = Field(None, min_length=1, max_length=2000)
+    rules: Optional[str] = Field(None, max_length=20000)
+
+    @field_validator("base_url")
+    @classmethod
+    def _url(cls, v: Optional[str]) -> Optional[str]:
+        return v if v is None else _check_url(v.strip())
+
+
+class ConversationIn(BaseModel):
+    target_id: int
+    title: str = Field("New chat", min_length=1, max_length=200)
+
+
+class MessageIn(BaseModel):
+    text: str = Field(min_length=1, max_length=20000)
+    mode: Literal["explore", "run"] = "explore"   # explore: find bugs; run: the text is a test case
+    show_browser: Optional[bool] = None            # None: the server's default (--headed)
+
+
+class LoginIn(BaseModel):
+    login_url: Optional[str] = Field(None, max_length=2000)
+
+    @field_validator("login_url")
+    @classmethod
+    def _url(cls, v: Optional[str]) -> Optional[str]:
+        return v if v is None else _check_url(v.strip())
+
+
+def _csv_safe(value) -> str:
+    """Stop spreadsheet formula injection: a cell starting with = + - @ runs as a formula in Excel.
+
+    Bug titles and evidence quote text from the site under test, which we don't control.
+    """
+    text = str(value if value is not None else "")
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
+def create_app(store: Store, media: LocalMedia, runs: RunManager, sessions_dir: Path,
+               login_fn: Optional[Callable[..., bool]] = None, key_env: Optional[str] = None,
+               web_dist: Optional[Path] = None) -> FastAPI:
+    app = FastAPI(title="qa-agent", version="0.2")
+    login_lock = threading.Lock()
+
+    @app.middleware("http")
+    async def local_only(request: Request, call_next):
+        host = urlparse("//" + request.headers.get("host", "")).hostname or ""
+        if host not in LOCAL_NAMES:  # blocks DNS rebinding: evil.com resolving to 127.0.0.1
+            return JSONResponse({"detail": "This server only answers on localhost."}, status_code=403)
+        origin = request.headers.get("origin")
+        if request.method not in ("GET", "HEAD", "OPTIONS") and origin and urlparse(origin).hostname not in LOCAL_NAMES:
+            # A form on another website can POST here; browsers always send its Origin.
+            return JSONResponse({"detail": "Cross-site requests are not allowed."}, status_code=403)
+        return await call_next(request)
+
+    def _get(kind: str, value):
+        if value is None:
+            raise HTTPException(404, f"{kind} not found")
+        return value
+
+    # ---------- status ----------
+
+    @app.get("/api/status")
+    def status():
+        return {"model": runs.model_label,
+                "api_key_set": bool(key_env and os.environ.get(key_env, "").strip()),
+                "active_run": runs.active_run, "queued": runs.pending()}
+
+    # ---------- targets ----------
+
+    @app.get("/api/targets")
+    def list_targets():
+        return [_public_target(t) for t in store.list_targets()]
+
+    @app.post("/api/targets", status_code=201)
+    def create_target(body: TargetIn):
+        return _public_target(store.create_target(body.name.strip(), body.base_url.strip(), body.rules))
+
+    @app.patch("/api/targets/{target_id}")
+    def update_target(target_id: int, body: TargetPatch):
+        _get("Target", store.get_target(target_id))
+        fields = {k: v.strip() if k != "rules" else v for k, v in body.model_dump(exclude_none=True).items()}
+        return _public_target(store.update_target(target_id, **fields))
+
+    @app.post("/api/targets/{target_id}/login")
+    def login(target_id: int, body: LoginIn):
+        """Opens a visible browser on this computer; you log in (CAPTCHA included) within 5 minutes."""
+        target = _get("Target", store.get_target(target_id))
+        if login_fn is None:
+            raise HTTPException(501, "Login is not available in this server")
+        if not login_lock.acquire(blocking=False):
+            raise HTTPException(409, "A login window is already open")
+        try:
+            path = sessions_dir / f"target-{target_id}.json"
+            if not login_fn(body.login_url or target["base_url"], path, timeout_s=300):
+                raise HTTPException(408, "No login detected: the window was closed or 5 minutes passed")
+            return _public_target(store.update_target(target_id, session_path=str(path)))
+        finally:
+            login_lock.release()
+
+    # ---------- conversations ----------
+
+    @app.get("/api/conversations")
+    def list_conversations():
+        return store.list_conversations()
+
+    @app.post("/api/conversations", status_code=201)
+    def create_conversation(body: ConversationIn):
+        _get("Target", store.get_target(body.target_id))
+        return store.create_conversation(body.target_id, body.title.strip())
+
+    @app.get("/api/conversations/{conversation_id}")
+    def get_conversation(conversation_id: int):
+        conv = _get("Conversation", store.get_conversation(conversation_id))
+        return {"conversation": conv,
+                "target": _public_target(store.get_target(conv["target_id"])),
+                "messages": store.list_messages(conversation_id),
+                "runs": store.list_runs(conversation_id)}
+
+    @app.delete("/api/conversations/{conversation_id}", status_code=204)
+    def delete_conversation(conversation_id: int):
+        _get("Conversation", store.get_conversation(conversation_id))
+        if any(r["status"] in ("queued", "running") for r in store.list_runs(conversation_id)):
+            raise HTTPException(409, "A run in this chat is still going. Cancel it first.")
+        for run_id in store.delete_conversation(conversation_id):
+            media.delete_run(run_id)
+        return Response(status_code=204)
+
+    @app.post("/api/conversations/{conversation_id}/messages", status_code=201)
+    def send_message(conversation_id: int, body: MessageIn):
+        """Save your message and start a run for it. Watch it at /api/runs/{id}/events."""
+        conv = _get("Conversation", store.get_conversation(conversation_id))
+        if conv["title"] == "New chat":
+            # The first line becomes the title; a test case starts with a Markdown "# Title".
+            title = body.text.strip().splitlines()[0].lstrip("# ").strip() or "Untitled chat"
+            store.rename_conversation(conversation_id, title[:60])
+        run = runs.submit(conversation_id, body.mode, body.text, headed=body.show_browser)
+        message = store.add_message(conversation_id, "user", body.text, run_id=run["id"])
+        return {"message": message, "run": run}
+
+    @app.get("/api/conversations/{conversation_id}/bugs")
+    def conversation_bugs(conversation_id: int, severity: Optional[str] = None):
+        _get("Conversation", store.get_conversation(conversation_id))
+        return [public_bug(b, media) for b in store.list_bugs(conversation_id=conversation_id, severity=severity)]
+
+    @app.get("/api/conversations/{conversation_id}/bugs.csv")
+    def conversation_bugs_csv(conversation_id: int):
+        _get("Conversation", store.get_conversation(conversation_id))
+        out = io.StringIO()
+        writer = csv.DictWriter(out, fieldnames=CSV_COLUMNS, extrasaction="ignore")
+        writer.writeheader()
+        for b in store.list_bugs(conversation_id=conversation_id):
+            row = public_bug(b, media)
+            row["steps_to_reproduce"] = "\n".join(f"{i}. {s}" for i, s in enumerate(row["steps_to_reproduce"], 1))
+            writer.writerow({k: _csv_safe(row.get(k)) for k in CSV_COLUMNS})
+        return Response(out.getvalue(), media_type="text/csv; charset=utf-8", headers={
+            "Content-Disposition": f'attachment; filename="chat-{conversation_id}-bugs.csv"'})
+
+    # ---------- runs ----------
+
+    @app.get("/api/runs/{run_id}")
+    def get_run(run_id: int):
+        run = _get("Run", store.get_run(run_id))
+        return {"run": run,
+                "steps": [public_step(s, media) for s in store.list_steps(run_id)],
+                "bugs": [public_bug(b, media) for b in store.list_bugs(run_id=run_id)]}
+
+    @app.post("/api/runs/{run_id}/cancel")
+    def cancel_run(run_id: int):
+        _get("Run", store.get_run(run_id))
+        if not runs.cancel(run_id):
+            raise HTTPException(409, "This run has already finished")
+        return {"cancelling": True, "note": "Stops after the current step."}
+
+    @app.get("/api/runs/{run_id}/events")
+    def run_events(run_id: int, request: Request):
+        """Server-Sent Events: step, bug, status, message, then done.
+
+        The browser's EventSource reconnects by itself and sends Last-Event-ID,
+        so a dropped connection resumes where it left off instead of replaying.
+        """
+        _get("Run", store.get_run(run_id))
+        try:
+            after = int(request.headers.get("last-event-id", "-1")) + 1
+        except ValueError:
+            after = 0
+
+        def stream():
+            for i, ev in runs.follow(run_id, after=max(after, 0)):
+                if ev is None:
+                    yield ": keep-alive\n\n"
+                    continue
+                yield f"id: {i}\nevent: {ev['type']}\ndata: {json.dumps(ev['data'], ensure_ascii=False)}\n\n"
+
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    # ---------- screenshots ----------
+
+    @app.get("/api/media/{run_id}/{name}")
+    def get_media(run_id: int, name: str):
+        path = media.resolve(run_id, name)
+        if path is None:
+            raise HTTPException(404, "File not found")
+        return FileResponse(path, headers={"Cache-Control": "private, max-age=86400"})
+
+    # ---------- the built web UI (step 3) ----------
+
+    if web_dist and (web_dist / "index.html").is_file():
+        from fastapi.staticfiles import StaticFiles
+        app.mount("/", StaticFiles(directory=web_dist, html=True), name="web")
+
+    return app
+
+
+def _public_target(t: Optional[dict]) -> Optional[dict]:
+    """Targets as the UI sees them: whether a login is saved, never the session file's path."""
+    if t is None:
+        return None
+    path = t.get("session_path")
+    return {k: v for k, v in t.items() if k != "session_path"} | {
+        "logged_in": bool(path and Path(path).is_file())}
+
+
+def serve(data_dir: Path, provider: str, model: Optional[str], max_steps: int, headed: bool,
+          port: int = 8000) -> None:
+    import uvicorn
+
+    from .browser import record_session
+    from .llm import LLMClient
+
+    store = Store(data_dir / "qa.db")
+    interrupted = store.mark_interrupted_runs()
+    if interrupted:
+        print(f"Marked {interrupted} unfinished run(s) from the last session as stopped.")
+    media = LocalMedia(data_dir / "runs")
+    label = f"{provider}:{model or PROVIDERS[provider].default_model}"
+    runs = RunManager(store, media, lambda: LLMClient.from_env(provider, model), label,
+                      max_steps=max_steps, headed_default=headed)
+    app = create_app(store, media, runs, sessions_dir=data_dir / "sessions", login_fn=record_session,
+                     key_env=PROVIDERS[provider].key_env,
+                     web_dist=Path(__file__).resolve().parent.parent / "web" / "dist")
+    print(f"qa-agent UI on http://localhost:{port}  ·  model {label}  ·  API docs http://localhost:{port}/docs")
+    try:
+        # 127.0.0.1 only: the server is unreachable from other computers on your network.
+        uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+    finally:
+        runs.shutdown()

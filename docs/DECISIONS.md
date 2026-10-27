@@ -1,0 +1,289 @@
+# Decision log
+
+Newest entries at the top.
+
+---
+
+## [2026-10-18] Visible browser per run, a login bar, and stopping at login pages
+
+**What we built:**
+- A **Show browser** switch next to Send. It's on by default and remembered in the browser, and each run saves the choice (`runs.headed`, migration 2).
+- A **Log in now** bar that appears while a site has no saved login.
+- A firmer prompt rule: on a login page or CAPTCHA, stop and report "Not logged in" instead of testing the form.
+- After a blocked run, the reply says how to log in.
+- The sidebar's bug count now matches the bug log: it no longer counts auto-detected errors.
+
+**Why:** In the first real use of the UI:
+- The server ran headless, so no window appeared.
+- The site had no saved login, so every run was BLOCKED at the login page.
+- Finding the login button meant opening the site's settings.
+- The user then pasted the staging password into the chat. The agent typed it into the login form, so the password was sent to the model provider.
+
+The UI has to make the safe path the obvious one.
+
+**Alternatives considered:**
+- Only document `--headed`: easy to miss, and you can't switch per run.
+- Let the agent log in with credentials from the chat: it sends the password to the model, and the CAPTCHA blocks it anyway.
+
+**Trade-offs / limitations:**
+- A visible window is slower and takes over the screen. Switch it off for long runs.
+- The "stop at login" rule is a prompt instruction; the model can still ignore it.
+- Nothing yet stops someone pasting a secret into the chat (a warning is proposed).
+
+**Files touched:** `qa_agent/store.py` (migration 2, bug count), `qa_agent/jobs.py`, `qa_agent/server.py`, `qa_agent/cli.py`, `qa_agent/agent.py` (prompts), `web/src/api.ts`, `web/src/components/ChatView.tsx`, `web/src/components/RunCard.tsx`, `web/src/styles.css`, `tests/test_server.py`, `tests/test_store.py`
+
+**Interview line:** "Real use showed people will paste passwords into a chat box, so the UI puts a one-click human login in front of them and the agent is told to stop at login pages rather than fill them."
+
+---
+
+## [2026-10-18] Web UI, step 3: the React interface
+
+**What we built:** A browser interface in `web/` (React + TypeScript, built with Vite). It has three columns:
+- chats and sites on the left;
+- the conversation in the middle, with each run's steps streaming in live, each with a screenshot thumbnail;
+- the chat's bug log on the right, with severity filters, expandable details and CSV export.
+
+`python -m qa_agent serve` serves the built UI, so normal use is one command and one URL: http://localhost:8000.
+
+**Why these choices:**
+- **TypeScript in strict mode, and one typed API module (`src/api.ts`).** The server's JSON shapes are written down once as types. If a field is renamed on the server, the build fails instead of the page showing blanks.
+- **React's own `useState`, no state library.** There are only three pieces of state: the lists, the open chat, and its bugs. They live in `App.tsx` and flow down as props. Redux or React Query would add concepts without solving a problem we have yet.
+- **The browser's built-in `EventSource` for live runs.** It reconnects by itself and resumes from the last event, which pairs with the server's SSE feed. Each run card closes its feed on `done`; otherwise EventSource would reconnect forever.
+- **No UI kit, plain CSS with color tokens.** Light and dark mode follow the operating system. Below 1100px the bug log becomes a slide-over panel, and below 720px everything stacks.
+- **No HTML from the server is ever rendered.** Agent replies support `**bold**` and line breaks through a tiny formatter. Text quoted from a tested site (which could contain `<script>`) stays text.
+- **The open chat is in the URL (`#chat-12`),** so a refresh or a bookmark keeps it.
+
+**Alternatives considered:**
+- Next.js: server rendering and routing we don't need. We already have a Python server.
+- A UI kit (MUI, shadcn): faster to start, but large and harder to explain line by line.
+- A Markdown library for agent replies: more formatting, but a common source of HTML injection. Bold and line breaks are all we produce.
+
+**Trade-offs / limitations:**
+- During development there are two processes: Vite on :5173 forwards `/api` to Python on :8000. For normal use, `npm run build` once.
+- The sidebar's "Running #N" refreshes when something happens in the open chat, not on a timer.
+- No automated UI tests yet. It was checked by driving the real page with Playwright: light and dark mode, a live run streaming to the end, the bug panel, no console errors, and no sideways scrolling at 390px wide.
+
+**Verified with a real model (OpenRouter, DeepSeek) on the demo shop:**
+- A test case found the planted quantity bug.
+- A follow-up explore message in the same chat said it had "confirmed the previously reported" bug instead of re-reporting it, and found a new minor issue (checkout shows no order total).
+
+**Key terms:** React component, props, state, TypeScript strict mode, Vite, dev-server proxy, production build, EventSource. See `docs/GLOSSARY.md`.
+
+**Files touched:** `web/` (new: `package.json`, `vite.config.ts`, `tsconfig.json`, `index.html`, `src/api.ts`, `src/App.tsx`, `src/main.tsx`, `src/styles.css`, `src/components/{Sidebar,ChatView,RunCard,BugPanel,TargetDialog}.tsx`), `qa_agent/server.py` (clean chat titles), `tests/test_server.py`, `.gitignore`, `README.md`
+
+**Interview line:** "The React front end is typed end to end against the API, keeps state in plain React because there are only three pieces of it, and streams each agent step over Server-Sent Events, rendering text quoted from the tested site as text and never as HTML."
+
+---
+
+## [2026-10-18] Web UI, step 2: API server, background runs, live events, JPEG screenshots
+
+**What we built:** `python -m qa_agent serve` starts a local API, ready for the React UI in step 3.
+- You create a target (a site plus its business rules) and open a chat.
+- Each message starts an agent run in the background. **Explore** means "find bugs here"; **run** means the message is a written test case.
+- Every step and bug is saved to SQLite and streamed live to the page.
+- The bug log for a chat can be read as JSON or downloaded as CSV.
+
+**How it fits together:**
+- `server.py` (FastAPI routes) translates HTTP calls into calls on `store.py` and `jobs.py`.
+- `jobs.py` runs `run_case()` in one worker thread. It uses the `on_step`/`on_bug` hooks the agent already had, so the agent loop only gained one thing: an optional `should_stop` check for the Cancel button.
+- A follow-up message gets the target's rules, the earlier run summaries and the bug titles already found, so it continues the work instead of re-reporting.
+- `media.py` hides where screenshots live. The database stores `local:12/step_04.jpg`, never a path or URL, so a cloud store (S3, R2, ImageKit) can replace it later without touching the rest of the app.
+
+**Security choices:**
+- The server listens on 127.0.0.1 only.
+- A middleware refuses requests whose `Host` isn't localhost (DNS rebinding) and refuses POSTs with a foreign `Origin` (cross-site requests). Without it, any website you visit could start runs and spend your API credit.
+- The API key never leaves the server. `/api/status` only says whether one is set, and targets never expose their session-file path.
+- Screenshot names are allow-listed and resolved inside the run folder, so `../../qa.db` returns 404.
+- CSV cells starting with `= + - @` get a leading `'`, so text quoted from a site can't run as an Excel formula.
+
+**Alternatives considered:**
+- WebSockets for live updates: two-way, but we only need server → page. SSE is plain HTTP, reconnects by itself and resumes with `Last-Event-ID`.
+- Polling every second: simpler, but laggy and wasteful.
+- A job queue such as Celery or RQ with Redis: needed for many users or workers, overkill for one local user.
+- Running several agents in parallel: they would share one staging login and trip over each other's data. One worker thread, with a queue.
+- Images in SQLite, or in ImageKit now: see the discussion. Files + JPEG locally behind an interface, cloud later after checking company policy on staging screenshots.
+
+**Trade-offs / limitations:**
+- One run at a time. Cancel takes effect after the current step (up to ~15s on staging).
+- Live event logs are kept in memory for the last 50 runs; older runs are read from the database instead.
+- The login button opens a browser on the machine running the server, so it only works locally.
+- No user accounts: anyone who can reach the port can use it. That's why it only listens locally.
+- Scripted (`run`) bugs come from `finish`, so they have no URL or screenshot of their own yet; the step screenshots are still saved.
+- JPEG at quality 70: 20 KB vs 23 KB per screenshot on the plain demo page. Busy pages should save much more, but that isn't measured yet.
+
+**Verified:**
+- 50 unit tests pass.
+- A real smoke run on OpenRouter (DeepSeek) against the demo shop streamed 4 steps, found the planted quantity bug, and used 11,453 input tokens.
+- Foreign Host → 403, cross-site POST → 403, path traversal → 404.
+
+**Key terms:** FastAPI, Pydantic, uvicorn, Server-Sent Events, worker thread, queue, DNS rebinding, cross-site request, CSV formula injection, TestClient. See `docs/GLOSSARY.md`.
+
+**Files touched:** `qa_agent/server.py`, `qa_agent/jobs.py`, `qa_agent/media.py` (new); `qa_agent/store.py`, `qa_agent/agent.py` (`should_stop`, `.jpg` step screenshots), `qa_agent/browser.py` (JPEG), `qa_agent/cli.py` (`serve`); `tests/test_server.py` (new), `tests/test_store.py`, `tests/test_agent.py`; `requirements.txt`, `requirements-dev.txt` (new)
+
+**Interview line:** "The UI talks to a local FastAPI server; runs execute on a single worker thread and stream each step over Server-Sent Events while being persisted to SQLite, and the server defends against DNS rebinding and cross-site requests because a localhost API is reachable from any page the user visits."
+
+---
+
+## [2026-10-18] Web UI, step 1: a SQLite store for chats, runs and bugs
+
+**What we built:** `qa_agent/store.py`, the saved history the coming web UI will read. It has six tables: targets (sites to test), conversations, messages, runs, steps and bugs. It's stored in one file, `data/qa.db`.
+
+**Why:** The UI needs a chat history and a bug log per chat. Today each run only leaves loose files in `runs/`, and nothing ties a run to the chat that started it. A database answers questions like "all bugs in this chat, most severe first" with one query. SQLite is built into Python, so it adds no dependency and needs no server.
+
+**How it's designed:**
+- The agent writes steps from a background thread while the web server reads. Each operation opens its own short connection, and WAL mode lets readers keep reading during a write.
+- Values always go in as `?` parameters. Column names for updates come from fixed allow-lists, so neither can be used for SQL injection.
+- The schema is a list of numbered migrations, and `PRAGMA user_version` records which ones have been applied.
+- Foreign keys with `ON DELETE CASCADE` mean that deleting a chat removes its runs, steps and bugs.
+- CHECK constraints reject impossible values, such as a message role other than user/agent, or an unknown run status.
+
+**Alternatives considered:**
+- Postgres: the stack used for the main project, but it needs a server running for a single-user local tool. It stays an option for the hosted version later.
+- JSON files per chat: no schema, and "all critical bugs across chats" means reading every file. Concurrent writes from two threads could corrupt a file.
+- An ORM (SQLAlchemy): less SQL to write, but a dependency that hides the queries we want to understand.
+
+**Trade-offs / limitations:**
+- SQLite allows one writer at a time. That's fine for one user running one test at a time, not for a hosted multi-user service.
+- Opening a connection per operation costs about a millisecond each time. That's negligible here, but a hosted version would use a connection pool.
+- Screenshots stay as files in `runs/`; the database stores only their names.
+
+**Key terms:** SQLite, migration, parameterized query, SQL injection, foreign key, index, WAL mode. See `docs/GLOSSARY.md`.
+
+**Files touched:** `qa_agent/store.py` (new), `tests/test_store.py` (new), `.gitignore` (added `data/`), `docs/GLOSSARY.md`
+
+**Interview line:** "Run history lives in SQLite with versioned migrations, parameterized queries and allow-listed update columns; WAL mode lets the agent thread write steps while the API serves them live."
+
+---
+
+## [2026-10-18] Seeing clickable rows, waiting for slow pages, and no URL guessing
+
+**What we built:** Three fixes, all from watching the agent fail on the real staging site:
+1. The element scanner now also lists rows, cards and tiles that are clickable only through JavaScript. It finds them by their pointer cursor and marks them `(clickable)`.
+2. After every action, the browser waits until the page has really finished loading, not just until the first sign of quiet.
+3. Both prompts now forbid guessing URLs or record IDs and opening API endpoints, and scripted cases see their remaining step budget too.
+
+**Why:**
+- On the Contacts and Quotes lists, every record opens by clicking a table row. Those rows aren't links or buttons, so the agent couldn't see them. It got stuck and then started guessing URLs (`/customers/1`, `/customers/3874`, API URLs). That's both useless and inappropriate on a company system.
+- Staging pages load in phases: about 8–10s for the Quotes list, about 6s for a quote. There are pauses of over a second where nothing downloads and nothing changes on the page, while grey placeholder blocks ("skeletons") are shown. Every simple timing rule we tried read the half-loaded page:
+  - A fixed 0.4s wait: blank page.
+  - "Network idle" with a 3s cap: too short.
+  - Network idle with a 10s cap: still caught the gap.
+  - DOM-quiet for 0.8s: still caught the gap.
+
+**How the wait works now (`Browser._settle`):**
+- Pause 0.5s so requests can start.
+- Then repeat {network idle, no DOM changes for 0.8s} until a round finds nothing new **and** no loading indicators are visible (skeletons, spinners, `aria-busy`, progress bars). Capped at 15s.
+- We measured 3 out of 3 correct loads on staging, and the demo shop still takes about 1.3s per action.
+
+**Alternatives considered:**
+- Hard-coded long sleep (e.g. 10s): slow everywhere, and still wrong on slower pages.
+- Site-specific "wait for this selector": reliable, but every site would need custom code. We want a general agent.
+- Clicking table cells by coordinates or relying on screenshots: more tokens, and less reliable than one tagged element per row.
+- Letting the agent handle slowness itself with the `wait` tool: it doesn't know the page is half-loaded, and every extra step costs money.
+
+**Trade-offs / limitations:**
+- The pointer-cursor heuristic can list a few things that aren't really controls, and adds about 20 tokens per row.
+- The loading-indicator check relies on common class names (`skeleton`, `spinner`, `animate-pulse`, ...). A site with a spinner that never disappears costs up to 15s per action.
+- Slow pages make runs slow: about 7–10s per action on staging, before the model even thinks.
+- "Don't guess URLs" is a prompt rule. It isn't enforced except for other domains in explore mode.
+
+**Key terms:** heuristic, skeleton screen, MutationObserver, network idle. See `docs/GLOSSARY.md`.
+
+**Files touched:** `qa_agent/browser.py`, `qa_agent/agent.py`, `cases/staging/01-create-customer.md`, `cases/staging/02-quote-to-delivery.md`
+
+**Interview line:** "I found that single-signal page-load detection fails on real apps that load in phases, so the agent waits for network quiet, DOM stability and the absence of skeleton or spinner indicators together, the way a human decides a page is ready."
+
+---
+
+## [2026-10-18] Exploratory mode, CAPTCHA-safe login, and a bug log
+
+**What we built:**
+- `explore`: the agent explores a site with no script and records bugs as it finds them.
+- `login`: you log in by hand once and the browser session is saved for later runs.
+- Every run now writes `bugs.md` and `bugs.csv`.
+- The browser waits properly for JavaScript-heavy pages.
+
+**Why:** The goal is to point the agent at the company staging site and get a list of bugs. Staging has an email/password login with hCaptcha.
+- Exploration finds problems nobody wrote a test for.
+- A CAPTCHA is designed to stop bots. Solving it automatically would mean bypassing a security control, so a human logs in once and we reuse the cookies (Playwright's "storage state").
+- When we first looked at staging, the login form only appeared 1–3s after page load, so the agent would have seen a blank page.
+
+**How explore mode works:**
+- It reuses `run_case()`, with a different system prompt and tools, not a second loop. Less code to keep in sync.
+- `report_bug` saves each bug immediately, with the current URL and a screenshot, so findings survive if the step budget runs out.
+- A domain guard refuses `navigate` to other sites and warns when a click leaves.
+- Each tool result says how many actions are left, so the model can plan.
+- Verdict: FAIL if bugs were found, PASS if none, BLOCKED if the model couldn't explore (e.g. landed on a login page).
+
+**Alternatives considered:**
+- Separate explore loop: duplicate code for the same observe-act cycle.
+- Bugs only in the final `finish` call (like test mode): all of them are lost if the budget runs out.
+- Storing the password in `.env` and letting the agent log in: blocked by the CAPTCHA anyway, and it sends the password to the model.
+- CAPTCHA-solving services: they bypass a security control on purpose. Not acceptable, and fragile.
+- Asking developers to disable the CAPTCHA on staging (or use hCaptcha test keys): the cleanest long-term option, but it's not in our control. Recommended later.
+- A fixed long wait after every action: simple, but slows every step on every site.
+
+**Trade-offs / limitations:**
+- Explore findings include false positives, because the model doesn't know business rules. The log says so, and `--goal` is where rules go.
+- The safety rules (no logout, delete, pay, send) are prompt instructions, not enforced. Use a test account.
+- Sessions expire, so `login` has to be rerun. Login is detected by "the URL no longer contains `login`", which fits most sites but not all.
+- Waiting for network quiet adds up to 3s per action on pages that poll constantly.
+- Auto-detected console/network errors include noise (e.g. a 401 from a background call before login).
+
+**Key terms:** exploratory testing, session / storage state, cookie, CAPTCHA, single-page app (SPA), network idle, false positive, CSV. See `docs/GLOSSARY.md`.
+
+**Files touched:** `qa_agent/agent.py`, `qa_agent/browser.py`, `qa_agent/cli.py`, `qa_agent/report.py`, `tests/test_agent.py`, `tests/test_report.py` (new), `.gitignore`, `README.md`
+
+**Interview line:** "The same agent loop runs scripted tests or free exploration; bugs are persisted the moment they're found with a screenshot, the agent is fenced to the target domain, and for CAPTCHA-protected sites a human logs in once and the agent reuses the session, so it never handles credentials."
+
+---
+
+## [2026-10-18] API keys live in a git-ignored .env file
+
+**What we built:** A `.env` file in the project folder for API keys, plus a 30-line loader (`qa_agent/env.py`) that copies its values into environment variables when the CLI starts. A committed `.env.example` shows which variables exist, with no real values.
+
+**Why:** Exporting keys in every new terminal is tedious. Putting them in `~/.zshrc` exposes them to every program you run. A per-project `.env` file is the common convention: keys stay next to the project and out of Git (`.gitignore` already lists `.env`). The rest of the code still only reads `os.environ`, so nothing else had to change.
+
+**Alternatives considered:**
+- `python-dotenv` package: handles every edge case, but it's a dependency for a small job, and we keep dependencies at zero.
+- Shell `export` or `~/.zshrc`: works with no code, but keys are retyped or leak to every program.
+- Hard-coding keys in Python: never. They'd end up on GitHub, where bots scrape keys within minutes.
+
+**Trade-offs / limitations:**
+- Only the simple format is supported: `KEY=value`, `#` comments, quotes, `export`. No multi-line values or `${VAR}` expansion.
+- `.env` is read from the folder you run the command in, so run from the project root.
+- The keys are still plain text on disk. Git-ignored isn't the same as encrypted.
+- Real environment variables override the file. That's intended, so CI can inject its own keys.
+
+**Key terms:** `.env` file, `.gitignore`, precedence. See `docs/GLOSSARY.md`.
+
+**Files touched:** `qa_agent/env.py` (new), `.env` (new, git-ignored), `.env.example` (new), `tests/test_env.py` (new), `qa_agent/cli.py`, `qa_agent/llm.py`, `README.md`
+
+**Interview line:** "Secrets live in a git-ignored .env file loaded into the environment at startup; the code only reads environment variables, so the same build runs locally and in CI, where real env vars take precedence."
+
+---
+
+## [2026-10-18] Swappable model provider: Gemini or OpenRouter over plain HTTP
+
+**What we built:** A small module, `qa_agent/llm.py`, that sends the conversation to a model and returns its reply. It works with Gemini's API and with OpenRouter. The agent loop no longer depends on any one vendor.
+
+**Why:** The agent was hard-wired to Anthropic's SDK. We want to use the accounts we already have: a free Gemini API key and $8 of OpenRouter credit. Both accept the same request format, called "chat completions". So one client covers both, and only the URL, key and model name change. We call the endpoint with Python's built-in `urllib` instead of a vendor library. That adds no dependency, and every request is visible in our own code.
+
+**Alternatives considered:**
+- `openai` Python package pointed at OpenRouter/Gemini: less code, but a dependency we chose not to add.
+- Google's `google-genai` SDK: Gemini only. We'd have to maintain a second message format for OpenRouter.
+- LiteLLM (a library that translates between all providers): a large dependency that hides exactly the part worth understanding.
+- Using the Cursor or Gemini subscriptions through OAuth: not possible. Subscriptions give no API access for your own code. Copying their login tokens breaks their terms of service.
+
+**Trade-offs / limitations:**
+- We wrote our own retry and timeout handling, about 20 lines. An SDK would handle more edge cases, such as streaming and detailed error types.
+- Screenshots can't go inside a tool result in this format. They're sent as a separate user message right after it.
+- Models differ in how well they call tools. Cheap models can send broken JSON or stop early. The loop sends broken calls back as errors and caps model calls at `max_steps + 10` per case.
+- Default model names (`gemini-3.8-flash`, `deepseek/deepseek-v4.1-flash`) will go out of date. They're checked against the provider docs as of 2026-10-18 and can be overridden with `--model`.
+- Not yet tested against a real model with a real key; only with a scripted fake model and real Chromium.
+
+**Key terms:** API key, chat completions, tool call, SDK, retry with backoff, environment variable. See `docs/GLOSSARY.md`.
+
+**Files touched:** `qa_agent/llm.py` (new), `qa_agent/agent.py`, `qa_agent/cli.py`, `requirements.txt`, `tests/test_llm.py` (new), `tests/test_agent.py` (new), `README.md`, `CLAUDE.md`
+
+**Interview line:** "My agent talks to the model over plain HTTP using the chat-completions format, so swapping Gemini for any OpenRouter model is a command-line flag, and the agent loop doesn't know or care which vendor is behind it."

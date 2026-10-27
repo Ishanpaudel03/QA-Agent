@@ -1,0 +1,104 @@
+<!doctype html>
+<!--
+  Demo shop with two deliberate bugs, so you can see the agent catch real failures offline:
+    1. Cart total ignores quantity (2 mugs at $12 shows a $12.00 total).
+    2. Checkout button stays enabled on an empty cart and leads to the payment page.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Demo Shop</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; }
+  nav a { margin-right: 1rem; }
+  .product { display: flex; justify-content: space-between; align-items: center;
+             border: 1px solid #ddd; border-radius: 6px; padding: .75rem; margin: .5rem 0; }
+  .hidden { display: none; }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { border-bottom: 1px solid #eee; padding: .4rem; text-align: left; }
+</style>
+</head>
+<body>
+<nav><a href="#products">Products</a><a href="#cart">Cart (<span id="cart-count">0</span>)</a></nav>
+
+<section id="products">
+  <h1>Products</h1>
+  <div class="product"><span>Coffee Mug — $12.00</span><button data-sku="mug">Add to cart</button></div>
+  <div class="product"><span>T-Shirt — $20.00</span><button data-sku="shirt">Add to cart</button></div>
+  <div class="product"><span>Sticker Pack — $5.50</span><button data-sku="sticker">Add to cart</button></div>
+</section>
+
+<section id="cart" class="hidden">
+  <h1>Your cart</h1>
+  <p id="empty-msg">Your cart is empty.</p>
+  <table id="cart-table">
+    <thead><tr><th>Item</th><th>Qty</th><th>Price</th><th></th></tr></thead>
+    <tbody></tbody>
+  </table>
+  <p><strong>Total: $<span id="total">0.00</span></strong></p>
+  <button id="checkout">Checkout</button>
+</section>
+
+<section id="checkout-page" class="hidden">
+  <h1>Payment</h1>
+  <label>Card number <input id="card" placeholder="4242 4242 4242 4242"></label>
+  <button id="pay">Pay now</button>
+  <p id="pay-result"></p>
+</section>
+
+<script>
+const PRODUCTS = {
+  mug: { name: 'Coffee Mug', price: 12 },
+  shirt: { name: 'T-Shirt', price: 20 },
+  sticker: { name: 'Sticker Pack', price: 5.5 },
+};
+const cart = {};
+
+function show(view) {
+  for (const id of ['products', 'cart', 'checkout-page'])
+    document.getElementById(id).classList.toggle('hidden', id !== view);
+}
+
+function render() {
+  const tbody = document.querySelector('#cart-table tbody');
+  tbody.innerHTML = '';
+  let count = 0, total = 0;
+  for (const [sku, qty] of Object.entries(cart)) {
+    const p = PRODUCTS[sku];
+    count += qty;
+    total += p.price;                       // BUG 1: should be p.price * qty
+    tbody.insertAdjacentHTML('beforeend',
+      `<tr><td>${p.name}</td><td>${qty}</td><td>$${(p.price * qty).toFixed(2)}</td>` +
+      `<td><button data-remove="${sku}">Remove</button></td></tr>`);
+  }
+  document.getElementById('cart-count').textContent = count;
+  document.getElementById('total').textContent = total.toFixed(2);
+  const empty = count === 0;
+  document.getElementById('empty-msg').classList.toggle('hidden', !empty);
+  document.getElementById('cart-table').classList.toggle('hidden', empty);
+  // BUG 2: checkout should be disabled when the cart is empty
+}
+
+document.addEventListener('click', e => {
+  const sku = e.target.dataset.sku;
+  if (sku) {
+    cart[sku] = (cart[sku] || 0) + 1;
+    render();
+    e.target.textContent = 'Added ✓';
+    setTimeout(() => (e.target.textContent = 'Add to cart'), 800);
+  }
+  const rm = e.target.dataset.remove;
+  if (rm) { delete cart[rm]; render(); }
+});
+document.getElementById('checkout').onclick = () => { location.hash = 'checkout-page'; };
+document.getElementById('pay').onclick = () => {
+  document.getElementById('pay-result').textContent = 'Payment accepted (demo)';
+};
+
+function route() { show((location.hash || '#products').slice(1)); }
+addEventListener('hashchange', route);
+route();
+render();
+</script>
+</body>
+</html>

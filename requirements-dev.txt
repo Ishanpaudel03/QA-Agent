@@ -1,0 +1,3 @@
+-r requirements.txt
+# Only for tests: FastAPI's TestClient calls the app through httpx without a real server.
+httpx>=0.27

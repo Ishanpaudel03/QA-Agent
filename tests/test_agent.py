@@ -1,0 +1,247 @@
+"""Agent loop tests with a scripted fake model, so no API key or credit is needed.
+
+The fake model is a list of functions. Each one gets the conversation so far
+and returns the next Reply, exactly like a real model would.
+"""
+
+import re
+import tempfile
+import unittest
+from pathlib import Path
+
+from qa_agent.agent import OBS_SEP, _compact, _on_site, run_case
+from qa_agent.cases import TestCase, collect_cases
+from qa_agent.llm import Reply, ToolCall
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def call(name, args=None, raw=None, text=""):
+    tc = ToolCall(id=f"id_{name}_{id(args)}", name=name, args=args, raw_args=raw or str(args))
+    message = {"role": "assistant", "content": text, "tool_calls": [
+        {"id": tc.id, "type": "function", "function": {"name": name, "arguments": tc.raw_args}}]}
+    return Reply(text=text, tool_calls=[tc], message=message, input_tokens=100, output_tokens=10)
+
+
+class FakeClient:
+    provider, model = "fake", "scripted"
+
+    def __init__(self, script):
+        self.script = list(script)
+        self.seen = []  # a copy of the messages sent on each call
+
+    def chat(self, messages, tools):
+        self.seen.append([dict(m) for m in messages])
+        return self.script.pop(0)(messages)
+
+
+class FakeBrowser:
+    url = "https://shop.example.com/products"
+
+    def __init__(self, artifacts_dir, headless=True, session=None):
+        self.events = []
+        self.dir = Path(artifacts_dir)
+        self.executed = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+    def execute(self, name, args):
+        self.executed.append(name)
+        return f"did {name}"
+
+    def observe(self):
+        return "[1] button \"Go\""
+
+    def screenshot(self, filename):
+        return self.dir / filename, "QUJD"
+
+
+def latest_page(messages) -> str:
+    """The most recent observation text the model has seen."""
+    for m in reversed(messages):
+        c = m.get("content")
+        if m["role"] == "tool":
+            return c
+        if m["role"] == "user" and isinstance(c, list):
+            return c[-1]["text"]
+    return ""
+
+
+def element_id(messages, pattern) -> int:
+    return int(re.search(r"\[(\d+)\] " + pattern, latest_page(messages)).group(1))
+
+
+FINISH_PASS = {"verdict": "PASS", "summary": "ok", "checks": [], "bugs": []}
+
+
+class AgentLoopTest(unittest.TestCase):
+    def setUp(self):
+        self.case = collect_cases(ROOT / "cases" / "01-add-to-cart.md")[0]
+        self.out = Path(tempfile.mkdtemp())
+
+    def run_fake(self, script, **kw):
+        client = FakeClient(script)
+        r = run_case(self.case, self.out, client, browser_factory=FakeBrowser, **kw)
+        return r, client
+
+    def test_recovers_from_invalid_json_arguments(self):
+        r, client = self.run_fake([
+            lambda m: call("click", None, raw='{"element_id": 1'),
+            lambda m: call("click", {"element_id": 1}),
+            lambda m: call("finish", FINISH_PASS),
+        ])
+        self.assertEqual(r.verdict, "PASS")
+        self.assertEqual(len(r.steps), 1)  # the broken call is not a browser step
+        error_msg = client.seen[1][-1]
+        self.assertEqual(error_msg["role"], "tool")
+        self.assertIn("not valid JSON", error_msg["content"])
+
+    def test_gives_up_when_model_keeps_sending_garbage(self):
+        r, _ = self.run_fake([lambda m: call("click", None, raw="{")] * 20, max_steps=5)
+        self.assertEqual(r.verdict, "BLOCKED")
+        self.assertIn("call limit", r.summary)
+
+    def test_nudges_once_then_stops_without_tool_calls(self):
+        talk = Reply(text="I think it works.", tool_calls=[], message={"role": "assistant", "content": "I think it works."})
+        r, _ = self.run_fake([lambda m: talk, lambda m: talk])
+        self.assertEqual(r.verdict, "BLOCKED")
+        self.assertEqual(r.summary, "I think it works.")
+
+    def test_screenshot_is_sent_as_image_after_tool_messages(self):
+        _, client = self.run_fake([lambda m: call("screenshot", {}), lambda m: call("finish", FINISH_PASS)])
+        last = client.seen[1][-1]
+        self.assertEqual(last["role"], "user")
+        # Step screenshots are JPEG, so the data URL must say so.
+        self.assertEqual(last["content"][1]["image_url"]["url"], "data:image/jpeg;base64,QUJD")
+
+    def test_should_stop_cancels_between_steps(self):
+        asked = []
+        clicks = [lambda m: asked.append(1) or call("click", {"element_id": 1})] * 5
+        r, _ = self.run_fake(clicks, should_stop=lambda: len(asked) >= 2)
+        self.assertEqual(r.verdict, "BLOCKED")
+        self.assertIn("Cancelled by the user after 2 step(s)", r.summary)
+
+    def test_records_model_and_tokens(self):
+        r, _ = self.run_fake([lambda m: call("click", {"element_id": 1}), lambda m: call("finish", FINISH_PASS)])
+        self.assertEqual(r.model, "fake:scripted")
+        self.assertEqual((r.input_tokens, r.output_tokens), (200, 20))
+
+
+BUG = {"title": "Total ignores quantity", "severity": "major", "steps_to_reproduce": ["add 2 mugs"],
+       "expected": "$24.00", "actual": "$12.00", "evidence": "Total: $12.00"}
+
+
+class ExploreModeTest(unittest.TestCase):
+    def setUp(self):
+        self.case = TestCase(path=Path("explore-shop"), title="Explore shop",
+                             url="https://shop.example.com/", body="the cart")
+        self.out = Path(tempfile.mkdtemp())
+
+    def run_fake(self, script, **kw):
+        client = FakeClient(script)
+        self.browser = None
+
+        def factory(*a, **k):
+            self.browser = FakeBrowser(*a, **k)
+            return self.browser
+        r = run_case(self.case, self.out, client, browser_factory=factory, explore=True, **kw)
+        return r, client
+
+    def test_report_bug_is_saved_immediately_with_url_and_screenshot(self):
+        r, client = self.run_fake([
+            lambda m: call("click", {"element_id": 1}),
+            lambda m: call("report_bug", BUG),
+            lambda m: call("finish", {"summary": "Explored the cart.", "areas_covered": ["cart"]}),
+        ])
+        self.assertEqual(r.verdict, "FAIL")  # bugs found
+        self.assertEqual(len(r.steps), 1)    # report_bug is not a browser step
+        self.assertEqual(r.bugs[0]["url"], "https://shop.example.com/products")
+        self.assertEqual(r.bugs[0]["screenshot"], "bug_01.png")
+        self.assertIn("Areas covered: cart.", r.summary)
+        self.assertIn("[actions left: 29]", client.seen[1][-1]["content"])
+        self.assertIn("exploratory", client.seen[0][0]["content"])  # the explore prompt is used
+
+    def test_bugs_survive_running_out_of_budget(self):
+        r, _ = self.run_fake([lambda m: call("report_bug", BUG)] + [lambda m: call("click", {"element_id": 1})] * 3,
+                             max_steps=3)
+        self.assertEqual(r.verdict, "FAIL")
+        self.assertEqual(len(r.bugs), 1)
+
+    def test_no_bugs_is_pass_and_blocked_is_blocked(self):
+        r, _ = self.run_fake([lambda m: call("finish", {"summary": "s", "areas_covered": []})])
+        self.assertEqual(r.verdict, "PASS")
+        r, _ = self.run_fake([lambda m: call("finish", {"summary": "login page", "areas_covered": [], "blocked": True})])
+        self.assertEqual(r.verdict, "BLOCKED")
+
+    def test_navigation_off_site_is_refused(self):
+        r, client = self.run_fake([
+            lambda m: call("navigate", {"url": "https://evil.example.org/"}),
+            lambda m: call("finish", {"summary": "s", "areas_covered": []}),
+        ])
+        self.assertEqual(self.browser.executed, ["navigate"])  # only the initial navigate ran
+        self.assertIn("refused", client.seen[1][-1]["content"])
+
+    def test_on_site_rules(self):
+        self.assertTrue(_on_site("https://shop.example.com/a", "shop.example.com"))
+        self.assertTrue(_on_site("https://api.shop.example.com/", "shop.example.com"))
+        self.assertTrue(_on_site("about:blank", "shop.example.com"))
+        self.assertFalse(_on_site("https://example.com/", "shop.example.com"))
+        self.assertFalse(_on_site("https://shop.example.com.evil.org/", "shop.example.com"))
+
+
+class CompactTest(unittest.TestCase):
+    def test_trims_old_observations_and_images_but_keeps_recent_turns(self):
+        msgs = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": [{"type": "text", "text": "CASE"}, {"type": "text", "text": "obs0"}]},
+            {"role": "assistant", "content": ""},
+            {"role": "tool", "tool_call_id": "a", "content": f"clicked{OBS_SEP}obs1"},
+            {"role": "user", "content": [{"type": "text", "text": "shot"}, {"type": "image_url", "image_url": {"url": "x"}}]},
+            {"role": "assistant", "content": ""},
+            {"role": "tool", "tool_call_id": "b", "content": f"typed{OBS_SEP}obs2"},
+            {"role": "assistant", "content": ""},
+            {"role": "tool", "tool_call_id": "c", "content": f"scrolled{OBS_SEP}obs3"},
+        ]
+        _compact(msgs)
+        self.assertEqual(msgs[1]["content"], [{"type": "text", "text": "CASE"}])   # test case kept
+        self.assertEqual(msgs[3]["content"], "clicked\n\n[old observation trimmed]")
+        self.assertEqual(msgs[4]["content"], "[old screenshot trimmed]")
+        self.assertIn("obs2", msgs[6]["content"])                                   # last 2 turns kept
+        self.assertIn("obs3", msgs[8]["content"])
+
+
+try:
+    import playwright  # noqa: F401
+    HAVE_PLAYWRIGHT = True
+except ImportError:
+    HAVE_PLAYWRIGHT = False
+
+
+@unittest.skipUnless(HAVE_PLAYWRIGHT, "playwright not installed")
+class DemoShopIntegrationTest(unittest.TestCase):
+    """Real Chromium + real demo shop + scripted model reading real observations."""
+
+    def test_add_to_cart_flow(self):
+        case = collect_cases(ROOT / "cases" / "01-add-to-cart.md")[0]
+
+        def finish(m):
+            ok = "Total: $20.00" in latest_page(m)
+            return call("finish", {**FINISH_PASS, "verdict": "PASS" if ok else "FAIL"})
+
+        client = FakeClient([
+            lambda m: call("click", {"element_id": element_id(m, r'button "Add to cart" in "T-Shirt')}),
+            lambda m: call("click", {"element_id": element_id(m, r'a "Cart \(1\)"')}),
+            finish,
+        ])
+        r = run_case(case, Path(tempfile.mkdtemp()), client)
+        self.assertIsNone(r.error)
+        self.assertEqual([s.action for s in r.steps], ["click", "click"])
+        self.assertEqual(r.verdict, "PASS")
+
+
+if __name__ == "__main__":
+    unittest.main()

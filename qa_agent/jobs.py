@@ -1,0 +1,239 @@
+"""Runs the agent in the background for the web UI and broadcasts its progress.
+
+    UI sends a message ─► submit() saves a run, puts its id on the queue
+                          worker thread ─► run_case(on_step, on_bug, should_stop)
+                                              │ each step / bug
+                                              ├─► saved to the store (history)
+                                              └─► _publish() ─► follow() ─► live SSE feed
+
+One worker thread means one run at a time: each run opens a real browser, and
+two agents on the same staging account could trip over each other's data.
+Other runs wait in the queue.
+"""
+
+from __future__ import annotations
+
+import queue
+import threading
+from pathlib import Path
+from typing import Callable, Iterator, Optional
+
+from .agent import CaseResult, run_case
+from .browser import Browser
+from .cases import URL_RE, TestCase
+from .llm import LLMClient
+from .media import LocalMedia
+from .report import ICON, collect_bugs, write_case_report
+from .store import Store, _now
+
+MAX_PREVIOUS_BUGS = 30      # bug titles passed to a follow-up run; bounds the prompt size
+KEEP_EVENT_LOGS = 50        # live event logs kept in memory; older runs are read from the store
+HEARTBEAT_S = 15            # an SSE comment this often keeps proxies from closing the connection
+
+
+def public_step(step: dict, media: LocalMedia) -> dict:
+    """A step as the UI sees it: the storage reference becomes a link."""
+    return {**step, "screenshot_url": media.url(step.get("screenshot"))}
+
+
+def public_bug(bug: dict, media: LocalMedia) -> dict:
+    return {**bug, "screenshot_url": media.url(bug.get("screenshot"))}
+
+
+def build_brief(text: str, target: dict, earlier_runs: list[dict], earlier_bugs: list[dict]) -> str:
+    """What the agent is told: your message, the target's rules, and what this chat already found.
+
+    The earlier summaries and bug titles let a follow-up message continue the work
+    instead of starting from zero and re-reporting the same bugs.
+    """
+    parts = [text.strip()]
+    if target.get("rules", "").strip():
+        parts.append(f"<target_rules>\n{target['rules'].strip()}\n</target_rules>")
+    if earlier_runs:
+        lines = [f"- Run #{r['id']} ({r['mode']}, {r['verdict'] or r['status']}): {r['summary'] or r['goal'][:200]}"
+                 for r in earlier_runs]
+        if earlier_bugs:
+            lines.append("Bugs already reported in this chat (don't report them again):")
+            lines += [f"- [{b['severity']}] {b['title']}" for b in earlier_bugs[:MAX_PREVIOUS_BUGS]]
+        parts.append("<earlier_in_this_chat>\n" + "\n".join(lines) + "\n</earlier_in_this_chat>")
+    return "\n\n".join(parts)
+
+
+def agent_message(r: CaseResult, mode: str, bug_count: int, auto_count: int, cancelled: bool) -> str:
+    """The chat reply that closes a run."""
+    head = "Cancelled" if cancelled else ICON.get(r.verdict, r.verdict)
+    facts = [f"{len(r.steps)} step(s)", f"{bug_count} bug(s)"]
+    if auto_count:
+        facts.append(f"{auto_count} auto-detected error(s)")
+    if mode == "run" and r.checks:
+        facts.append(f"{sum(bool(c.get('passed')) for c in r.checks)}/{len(r.checks)} checks passed")
+    return f"**{head}** · {' · '.join(facts)}\n\n{r.summary or '(no summary)'}"
+
+
+class RunManager:
+    def __init__(self, store: Store, media: LocalMedia, make_client: Callable[[], LLMClient],
+                 model_label: str, max_steps: int = 40, headed_default: bool = False,
+                 run_case_fn: Callable[..., CaseResult] = run_case,
+                 browser_factory: Callable[..., Browser] = Browser):
+        self.store, self.media = store, media
+        self.make_client, self.model_label = make_client, model_label
+        self.max_steps, self.headed_default = max_steps, headed_default  # used when a request doesn't say
+        self.run_case_fn, self.browser_factory = run_case_fn, browser_factory
+
+        self._queue: "queue.Queue[Optional[int]]" = queue.Queue()
+        self._cancel: set[int] = set()
+        self._events: dict[int, list[dict]] = {}   # run id -> events so far, replayed to late subscribers
+        self._cond = threading.Condition()          # wakes subscribers when an event is published
+        self.active_run: Optional[int] = None
+        self._worker = threading.Thread(target=self._loop, name="qa-runs", daemon=True)
+        self._worker.start()
+
+    # ---------- used by the API ----------
+
+    def submit(self, conversation_id: int, mode: str, text: str, headed: Optional[bool] = None) -> dict:
+        run = self.store.create_run(conversation_id, mode, text, self.model_label,
+                                    headed=self.headed_default if headed is None else headed)
+        with self._cond:
+            self._events[run["id"]] = []
+            for old in list(self._events)[:-KEEP_EVENT_LOGS]:
+                del self._events[old]
+        self._queue.put(run["id"])
+        return run
+
+    def cancel(self, run_id: int) -> bool:
+        run = self.store.get_run(run_id)
+        if not run or run["status"] not in ("queued", "running"):
+            return False
+        self._cancel.add(run_id)  # the worker checks this between steps
+        return True
+
+    def pending(self) -> int:
+        return self._queue.qsize()
+
+    def follow(self, run_id: int, after: int = 0) -> Iterator[tuple[int, Optional[dict]]]:
+        """Yield (index, event) from `after` on, blocking until the run's `done` event.
+
+        Yields (index, None) every HEARTBEAT_S seconds while waiting. A run that is no
+        longer in memory (older run, or the server restarted) gets one `done` event.
+        """
+        i = after
+        while True:
+            with self._cond:
+                log = self._events.get(run_id)
+                if log is None:
+                    yield i, {"type": "done", "data": self.store.get_run(run_id)}
+                    return
+                if len(log) <= i:
+                    self._cond.wait(timeout=HEARTBEAT_S)
+                    log = self._events.get(run_id) or []
+                new = log[i:]
+            if not new:
+                yield i, None
+                continue
+            for ev in new:
+                yield i, ev
+                i += 1
+                if ev["type"] == "done":
+                    return
+
+    def shutdown(self, timeout: float = 5) -> None:
+        self._queue.put(None)
+        self._worker.join(timeout)
+
+    def wait_idle(self) -> None:
+        """Block until every submitted run has finished (used by tests)."""
+        self._queue.join()
+
+    # ---------- the worker ----------
+
+    def _publish(self, run_id: int, kind: str, data) -> None:
+        with self._cond:
+            self._events.setdefault(run_id, []).append({"type": kind, "data": data})
+            self._cond.notify_all()
+
+    def _loop(self) -> None:
+        while True:
+            run_id = self._queue.get()
+            try:
+                if run_id is None:
+                    return
+                self.active_run = run_id
+                self._execute(run_id)
+            except Exception as e:  # never let one broken run kill the worker
+                self._finish(run_id, status="error", message=f"**Run failed:** {type(e).__name__}: {e}",
+                             error=str(e))
+            finally:
+                self.active_run = None
+                self._cancel.discard(run_id)
+                self._queue.task_done()
+
+    def _finish(self, run_id: int, status: str, message: str, **fields) -> None:
+        run = self.store.update_run(run_id, status=status, finished_at=_now(), **fields)
+        if run:
+            msg = self.store.add_message(run["conversation_id"], "agent", message, run_id=run_id)
+            self._publish(run_id, "message", msg)
+        self._publish(run_id, "done", run)
+
+    def _execute(self, run_id: int) -> None:
+        run = self.store.get_run(run_id)
+        if run is None:
+            return  # its chat was deleted while it waited
+        if run_id in self._cancel:
+            self._finish(run_id, "cancelled", "**Cancelled** before it started.")
+            return
+        conv = self.store.get_conversation(run["conversation_id"])
+        target = self.store.get_target(conv["target_id"])
+
+        # Earlier runs of this chat give the agent context for a follow-up message.
+        earlier = [r for r in self.store.list_runs(conv["id"]) if r["id"] != run_id and r["status"] == "done"]
+        earlier_bugs = [b for b in self.store.list_bugs(conversation_id=conv["id"]) if b["source"] == "agent"]
+
+        self.store.update_run(run_id, status="running")
+        self._publish(run_id, "status", {"status": "running"})
+
+        client = self.make_client()  # raises LLMError if the key is missing; _loop reports it
+        url_line = URL_RE.search(run["goal"]) if run["mode"] == "run" else None
+        url = url_line.group(1) if url_line and "://" in url_line.group(1) else target["base_url"]
+        case = TestCase(path=Path(f"run-{run_id}"), title=run["goal"].strip().splitlines()[0][:80],
+                        url=url, body=build_brief(run["goal"], target, earlier, earlier_bugs))
+        session = target.get("session_path")
+        session = Path(session) if session and Path(session).is_file() else None
+        art = self.media.run_dir(run_id)
+
+        def on_step(step):
+            ref = self.media.put(run_id, art / step.screenshot) if step.screenshot else None
+            saved = self.store.add_step(run_id, step.n, step.action, step.args, step.result,
+                                        thought=step.thought, screenshot=ref)
+            self._publish(run_id, "step", public_step(saved, self.media))
+
+        def on_bug(bug):
+            shot = bug.get("screenshot")
+            ref = self.media.put(run_id, art / shot) if shot else None
+            saved = self.store.add_bug(run_id, {**bug, "screenshot": ref})
+            self._publish(run_id, "bug", public_bug(saved, self.media))
+
+        result = self.run_case_fn(
+            case, art, client, max_steps=self.max_steps, headless=not run["headed"],
+            on_step=on_step, explore=run["mode"] == "explore", session=session, on_bug=on_bug,
+            should_stop=lambda: run_id in self._cancel, browser_factory=self.browser_factory)
+
+        if run["mode"] == "run":  # scripted runs report their bugs in `finish`, not as they go
+            for bug in result.bugs:
+                on_bug(bug)
+        auto = [b for b in collect_bugs([result]) if b["source"] != "agent"]
+        for b in auto:
+            saved = self.store.add_bug(run_id, {**b, "severity": "unrated"}, source="auto")
+            self._publish(run_id, "bug", public_bug(saved, self.media))
+        write_case_report(result, art)  # report.md + report.json next to the screenshots
+
+        cancelled = run_id in self._cancel
+        status = "cancelled" if cancelled else "error" if result.error else "done"
+        reply = agent_message(result, run["mode"], len(result.bugs), len(auto), cancelled)
+        if result.verdict == "BLOCKED" and not cancelled and session is None:
+            # The most common cause; say what to do instead of leaving the user to guess.
+            reply += ("\n\n**This site has no saved login.** Use **Log in now** above the message box, "
+                      "log in yourself in the window that opens, then send your message again.")
+        self._finish(run_id, status, reply,
+                     verdict=None if cancelled else result.verdict, summary=result.summary,
+                     error=result.error, input_tokens=result.input_tokens,
+                     output_tokens=result.output_tokens, run_dir=str(art))

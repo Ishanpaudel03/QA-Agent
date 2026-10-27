@@ -1,0 +1,57 @@
+# Glossary
+
+| Term | Simple definition | Where it's used here |
+|---|---|---|
+| **API key** | A secret string that proves who you are to a service, like a password for programs. Whoever has it can spend your credit. | `GEMINI_API_KEY` / `OPENROUTER_API_KEY`, read in `llm.py` |
+| **Environment variable** | A named setting your shell passes to every program it starts. Keeps secrets out of the code. | API keys, `QA_AGENT_PROVIDER`, `QA_AGENT_MODEL` |
+| **.env file** | A plain text file of `KEY=value` lines holding secrets and settings for one project. Loaded into environment variables at startup. | `.env` in the project root, loaded by `qa_agent/env.py` |
+| **.gitignore** | A list of files Git must never track or commit. | Contains `.env`, `.venv/`, `runs/` |
+| **Precedence** | Which source wins when the same setting comes from two places. | A shell `export` beats the `.env` file |
+| **Chat completions** | The common request format for LLM APIs: you POST a list of messages (and tools), and get back the next message. Started at OpenAI; Gemini and OpenRouter both accept it. | `LLMClient.chat()` in `llm.py` |
+| **Tool call** (function calling) | Instead of plain text, the model replies "call `click` with `{element_id: 4}`". Our code runs it and sends the result back. | Every browser action; `TOOLS` in `agent.py` |
+| **SDK** | A ready-made library from a vendor that wraps their HTTP API in functions. Convenient, but adds a dependency and hides the details. | We chose not to use one; see DECISIONS.md |
+| **OAuth** | A "Sign in with Google" style login that lets an app act as you, limited to what the provider allows. It doesn't give your own code access to a model. | Considered and rejected for model access |
+| **Retry with backoff** | When a request fails for a temporary reason, wait and try again, waiting longer each time (2s, 4s, 8s). | `_post()` and `_retry_delay()` in `llm.py` |
+| **HTTP 429 / 5xx** | 429 = "too many requests, slow down"; 5xx = "the server had a problem". Both are temporary, so worth retrying. 401/400 (bad key, bad request) are not. | `RETRY_STATUS` in `llm.py` |
+| **Retry-After** | A response header where the server says how many seconds to wait before retrying. | `_retry_delay()` in `llm.py` |
+| **Context / context window** | Everything sent to the model on each call. It grows every step, and you pay for all of it every time. | `_compact()` in `agent.py` trims old page observations |
+| **Token** | The unit models read and bill in. Roughly ¾ of an English word. | Token counts in every report |
+| **Fake / test double** | A stand-in object that behaves like the real one, so tests run without the network or a browser. | `FakeClient`, `FakeBrowser` in `tests/test_agent.py` |
+| **Mock** | A fake whose calls can be inspected afterwards (for example, "was `sleep` called with 3?"). | `mock.patch` in `tests/test_llm.py` |
+| **Virtual environment (venv)** | An isolated folder of Python packages for one project, so projects don't clash. | `.venv/` in setup instructions |
+| **Exploratory testing** | Testing without a script: learning the app while testing it, trying things a script wouldn't. | `python -m qa_agent explore` |
+| **False positive** | A reported "bug" that is actually correct or intended behaviour. | Explore findings are candidates to verify |
+| **Cookie** | A small piece of data a site stores in the browser, often the proof that you're logged in. | Saved in `.auth/session.json` |
+| **Session / storage state** | Everything that keeps you logged in: cookies plus the site's local storage. Playwright can save it to a file and load it later. | `qa_agent login`, `--session` |
+| **CAPTCHA** | A challenge (e.g. hCaptcha) meant to prove a human is present. We never automate it; a human logs in once. | Staging login page |
+| **Single-page app (SPA)** | A site that builds the page in the browser with JavaScript after loading, so the HTML arrives nearly empty. | Why `_settle()` waits for the network |
+| **Network idle** | The moment a page has had no network requests for 0.5s. A hint that it's done loading. | `_settle()` in `browser.py`, capped at 3s |
+| **Domain guard** | A check that keeps the agent on the site under test. | `_on_site()` in `agent.py` |
+| **CSV** | "Comma-separated values": a plain-text table that Excel, Sheets, Jira and ClickUp can import. | `bugs.csv` |
+| **Heuristic** | A rule of thumb that is usually right but not guaranteed (e.g. "pointer cursor means clickable"). | Clickable-row detection in `INDEX_JS` |
+| **Skeleton screen** | Grey placeholder blocks a page shows while its data is loading. | `LOADING_JS` waits while they're visible |
+| **MutationObserver** | A browser feature that reports every change to the page's elements. | `DOM_QUIET_JS`: "no changes for 0.8s" |
+| **SQLite** | A complete database stored in a single file, built into Python. No server to install or run. | `data/qa.db`, managed by `qa_agent/store.py` |
+| **Migration** | A numbered script that changes the database structure one step. Applied in order, so an old database can be upgraded instead of deleted. | `MIGRATIONS` in `store.py`; SQLite's `PRAGMA user_version` remembers the last one applied |
+| **Parameterized query** | SQL where values are sent separately as `?` placeholders instead of being pasted into the SQL text. Prevents SQL injection. | Every query in `store.py` |
+| **SQL injection** | An attack where input like `'); DROP TABLE bugs;--` is pasted into SQL text and runs as a command. | Prevented by parameterized queries and allow-listed column names |
+| **Foreign key** | A column that must point to an existing row in another table. A message can't belong to a chat that doesn't exist. `ON DELETE CASCADE` removes the children with the parent. | `messages.conversation_id`, `runs.conversation_id`, `steps.run_id`, `bugs.run_id` |
+| **Index** | A sorted lookup structure, like a book's index, that makes "find all rows for X" fast without scanning the whole table. | `idx_messages_conversation`, `idx_steps_run`, ... |
+| **WAL mode** (write-ahead log) | A SQLite setting where changes go to a side file first, so readers can keep reading while one writer writes. | Set in `Store.__init__`: the agent thread writes while the web server reads |
+| **FastAPI** | A Python framework for building web APIs. You write a function per route; it checks the input and produces docs at `/docs` automatically. | `qa_agent/server.py` |
+| **Pydantic model** | A class describing the shape of request data (field types, lengths). Bad input is rejected with HTTP 422 before our code runs. | `TargetIn`, `MessageIn` in `server.py` |
+| **uvicorn** | The program that actually listens on a port and hands HTTP requests to the FastAPI app. | Started by `serve()` |
+| **Server-Sent Events (SSE)** | A one-way live feed over a normal HTTP response: the server keeps writing `event:`/`data:` lines. The browser's `EventSource` reconnects by itself. | `/api/runs/{id}/events` |
+| **Worker thread / queue** | A background thread that takes jobs from a waiting line one at a time, so the web server stays responsive while a run takes minutes. | `RunManager` in `jobs.py` |
+| **DNS rebinding** | An attack where a malicious site's domain is made to point at 127.0.0.1, so its page can call your local server. Blocked by checking the `Host` header. | `local_only` middleware |
+| **Cross-site request (CSRF)** | Another website making your browser send a request to a server you use. Browsers include an `Origin` header, which we check. | `local_only` middleware |
+| **CSV formula injection** | A spreadsheet cell starting with `=` runs as a formula when opened in Excel. Prefixing `'` makes it plain text. | `_csv_safe` in `server.py` |
+| **TestClient** | FastAPI's way to call the app in tests without starting a real server (uses `httpx`). | `tests/test_server.py` |
+| **React component** | A function that returns a piece of UI. Pieces combine like building blocks: `App` contains `Sidebar`, `ChatView` and `BugPanel`. | `web/src/components/` |
+| **Props** | The inputs a parent passes to a child component, like function arguments. | e.g. `bugs` passed from `App` to `BugPanel` |
+| **State (`useState`)** | Data a component remembers between renders; changing it redraws the UI. | The open chat and its bugs in `App.tsx` |
+| **TypeScript strict mode** | The compiler refuses code where a value could be `null` or the wrong type without being checked. | `web/tsconfig.json` |
+| **Vite** | The tool that serves the React app with instant reload while developing, and bundles it into a few static files for production. | `web/vite.config.ts`, `npm run dev` / `npm run build` |
+| **Dev-server proxy** | Vite forwards `/api/...` requests to the Python server, so during development both look like one site to the browser. | `proxy` in `vite.config.ts` |
+| **Production build** | The app compiled into plain HTML, CSS and JS files (`web/dist/`) that any web server can serve. | Served by FastAPI at `/` |
+| **EventSource** | The browser's built-in client for Server-Sent Events. It reconnects by itself and resumes from the last event id. | `RunCard.tsx` |
