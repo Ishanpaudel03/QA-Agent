@@ -210,6 +210,9 @@ class ApiTest(Base):
         self.assertTrue(csv_text.startswith("id,severity,source,title"))
         self.assertIn("Total is 1 cent off", csv_text)
 
+        self.assertEqual(self.api.delete(f"/api/conversations/{self.chat['id']}/bugs").status_code, 204)
+        self.assertEqual(self.api.get(f"/api/conversations/{self.chat['id']}/bugs").json(), [])
+
         self.assertEqual(self.api.delete(f"/api/conversations/{self.chat['id']}").status_code, 204)
         self.assertFalse(self.media.run_dir(run_id).exists())
 
@@ -222,6 +225,16 @@ class ApiTest(Base):
         self.api.post(f"/api/conversations/{self.chat['id']}/messages",
                       json={"text": "# Cart total accounts for quantity\n## Steps", "mode": "run"})
         self.assertEqual(self.store.get_conversation(self.chat["id"])["title"], "Cart total accounts for quantity")
+
+    def test_can_switch_chat_target_before_sending(self):
+        other = self.store.create_target("Prod", "https://prod.example.com")
+        r = self.api.patch(f"/api/conversations/{self.chat['id']}", json={"target_id": other["id"]})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["target_id"], other["id"])
+        detail = self.api.get(f"/api/conversations/{self.chat['id']}").json()
+        self.assertEqual(detail["target"]["name"], "Prod")
+        self.assertEqual(self.api.patch(f"/api/conversations/{self.chat['id']}",
+                                        json={"target_id": 999}).status_code, 404)
 
     def test_rejects_foreign_host_and_cross_site_posts(self):
         self.assertEqual(self.api.get("/api/status", headers={"host": "evil.example.com"}).status_code, 403)

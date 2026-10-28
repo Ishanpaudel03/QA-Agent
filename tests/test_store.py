@@ -44,6 +44,13 @@ class StoreTest(unittest.TestCase):
         self.assertEqual([m["role"] for m in msgs], ["user", "agent"])
         self.assertEqual(self.store.get_conversation(self.chat["id"])["updated_at"] >= first["created_at"], True)
 
+    def test_set_conversation_target_switches_site(self):
+        other = self.store.create_target("Prod", "https://prod.example.com")
+        updated = self.store.set_conversation_target(self.chat["id"], other["id"])
+        self.assertEqual(updated["target_id"], other["id"])
+        chats = {c["title"]: c for c in self.store.list_conversations()}
+        self.assertEqual(chats["Invoices"]["target_name"], "Prod")
+
     def test_foreign_keys_are_enforced(self):
         with self.assertRaises(sqlite3.IntegrityError):
             self.store.add_message(9999, "user", "orphan")
@@ -85,6 +92,19 @@ class StoreTest(unittest.TestCase):
         self.assertEqual([b["title"] for b in bugs], ["Credit applied twice", "HTTP 500", "Tax label"])
         self.assertEqual(bugs[0]["steps_to_reproduce"], ["Open invoice", "Double-click Apply"])
         self.assertEqual([b["title"] for b in self.store.list_bugs(severity="major")], ["HTTP 500"])
+
+    def test_clear_bugs_removes_chat_bugs_only(self):
+        other = self.store.create_conversation(self.target["id"], "Orders")
+        run = self._run()
+        other_run = self.store.create_run(other["id"], "explore", "go", "fake")
+        self.store.add_bug(run["id"], {"title": "A", "severity": "minor"})
+        self.store.add_bug(run["id"], {"title": "HTTP 500"}, source="auto")
+        self.store.add_bug(other_run["id"], {"title": "Keep me", "severity": "major"})
+        self.assertEqual(self.store.clear_bugs(self.chat["id"]), 2)
+        self.assertEqual(self.store.list_bugs(conversation_id=self.chat["id"]), [])
+        self.assertEqual([b["title"] for b in self.store.list_bugs(conversation_id=other["id"])], ["Keep me"])
+        chats = {c["title"]: c for c in self.store.list_conversations()}
+        self.assertEqual((chats["Invoices"]["bug_count"], chats["Orders"]["bug_count"]), (0, 1))
 
     def test_bug_counts_per_chat_in_sidebar_list(self):
         other = self.store.create_conversation(self.target["id"], "Orders")

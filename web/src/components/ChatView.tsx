@@ -1,9 +1,10 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import { api, type ConversationDetail, type RunMode } from "../api";
+import { api, type ConversationDetail, type RunMode, type Target } from "../api";
 import { RunCard } from "./RunCard";
 
 interface Props {
   detail: ConversationDetail;
+  targets: Target[];
   apiKeySet: boolean;
   bugCount: number;
   onReload: () => void;        // reload this chat (messages, runs)
@@ -47,6 +48,12 @@ export function ChatView(props: Props) {
     props.onDeleted();
   }
 
+  async function changeTarget(targetId: number) {
+    if (targetId === target.id) return;
+    await api.setConversationTarget(conversation.id, targetId);
+    props.onReload();
+  }
+
   return (
     <main className="chat">
       <header className="chat-head">
@@ -63,6 +70,21 @@ export function ChatView(props: Props) {
           <button className="btn small ghost bugs-toggle" onClick={props.onToggleBugs}>
             Bugs ({props.bugCount})
           </button>
+          {props.targets.length > 0 && (
+            <label className="env-select">
+              <span>Env</span>
+              <select
+                value={target.id}
+                onChange={(e) => changeTarget(Number(e.target.value))}
+                aria-label="Target environment"
+                title="Change which site the next message runs against"
+              >
+                {props.targets.map((t) => (
+                  <option key={t.id} value={t.id}>{t.name}</option>
+                ))}
+              </select>
+            </label>
+          )}
           {confirmDelete ? (
             <>
               <button className="btn small danger" onClick={remove}>Delete chat and its screenshots</button>

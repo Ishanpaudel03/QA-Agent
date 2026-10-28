@@ -140,10 +140,13 @@ export const api = {
   createConversation: (target_id: number) =>
     request<Conversation>("POST", "/api/conversations", { target_id }),
   conversation: (id: number) => request<ConversationDetail>("GET", `/api/conversations/${id}`),
+  setConversationTarget: (id: number, target_id: number) =>
+    request<Conversation>("PATCH", `/api/conversations/${id}`, { target_id }),
   deleteConversation: (id: number) => request<void>("DELETE", `/api/conversations/${id}`),
   send: (id: number, text: string, mode: RunMode, show_browser: boolean) =>
     request<{ message: Message; run: Run }>("POST", `/api/conversations/${id}/messages`, { text, mode, show_browser }),
   bugs: (id: number) => request<Bug[]>("GET", `/api/conversations/${id}/bugs`),
+  clearBugs: (id: number) => request<void>("DELETE", `/api/conversations/${id}/bugs`),
   bugsCsvUrl: (id: number) => `/api/conversations/${id}/bugs.csv`,
 
   run: (id: number) => request<RunDetail>("GET", `/api/runs/${id}`),

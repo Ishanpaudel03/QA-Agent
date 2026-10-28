@@ -27,14 +27,25 @@ from .report import ICON, write_bug_log, write_case_report, write_run_summary
 DEFAULT_SESSION = Path(".auth/session.json")
 
 
+def _env_int(name: str, fallback: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return fallback
+    try:
+        return int(raw)
+    except ValueError:
+        return fallback
+
+
 def _add_agent_options(p: argparse.ArgumentParser, default_steps: int) -> None:
+    steps = _env_int("QA_AGENT_MAX_STEPS", default_steps)
     p.add_argument("--provider", choices=list(PROVIDERS),
                    default=os.environ.get("QA_AGENT_PROVIDER", "gemini"),
                    help="where the model runs (default: gemini, or $QA_AGENT_PROVIDER)")
     p.add_argument("--model", default=os.environ.get("QA_AGENT_MODEL"),
                    help="model id; defaults: " + ", ".join(f"{k}={v.default_model}" for k, v in PROVIDERS.items()))
-    p.add_argument("--max-steps", type=int, default=default_steps,
-                   help=f"browser actions allowed (default: {default_steps})")
+    p.add_argument("--max-steps", type=int, default=steps,
+                   help=f"browser actions allowed (default: {steps}, or $QA_AGENT_MAX_STEPS)")
     p.add_argument("--headed", action="store_true", help="show the browser window while testing")
     p.add_argument("--vision", action="store_true",
                    help="send a screenshot with every step (better visual checks, more tokens)")

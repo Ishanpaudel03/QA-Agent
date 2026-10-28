@@ -71,6 +71,10 @@ class ConversationIn(BaseModel):
     title: str = Field("New chat", min_length=1, max_length=200)
 
 
+class ConversationPatch(BaseModel):
+    target_id: int
+
+
 class MessageIn(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
     mode: Literal["explore", "run"] = "explore"   # explore: find bugs; run: the text is a test case
@@ -176,6 +180,13 @@ def create_app(store: Store, media: LocalMedia, runs: RunManager, sessions_dir: 
                 "messages": store.list_messages(conversation_id),
                 "runs": store.list_runs(conversation_id)}
 
+    @app.patch("/api/conversations/{conversation_id}")
+    def patch_conversation(conversation_id: int, body: ConversationPatch):
+        """Switch which target the next message in this chat will run against."""
+        _get("Conversation", store.get_conversation(conversation_id))
+        _get("Target", store.get_target(body.target_id))
+        return store.set_conversation_target(conversation_id, body.target_id)
+
     @app.delete("/api/conversations/{conversation_id}", status_code=204)
     def delete_conversation(conversation_id: int):
         _get("Conversation", store.get_conversation(conversation_id))
@@ -201,6 +212,13 @@ def create_app(store: Store, media: LocalMedia, runs: RunManager, sessions_dir: 
     def conversation_bugs(conversation_id: int, severity: Optional[str] = None):
         _get("Conversation", store.get_conversation(conversation_id))
         return [public_bug(b, media) for b in store.list_bugs(conversation_id=conversation_id, severity=severity)]
+
+    @app.delete("/api/conversations/{conversation_id}/bugs", status_code=204)
+    def clear_conversation_bugs(conversation_id: int):
+        """Wipe the chat's bug log so a new run can produce a clean report."""
+        _get("Conversation", store.get_conversation(conversation_id))
+        store.clear_bugs(conversation_id)
+        return Response(status_code=204)
 
     @app.get("/api/conversations/{conversation_id}/bugs.csv")
     def conversation_bugs_csv(conversation_id: int):

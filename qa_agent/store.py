@@ -201,6 +201,12 @@ class Store:
             db.execute("UPDATE conversations SET title = ? WHERE id = ?", (title, conversation_id))
         return self.get_conversation(conversation_id)
 
+    def set_conversation_target(self, conversation_id: int, target_id: int) -> dict | None:
+        """Point this chat at a different target; the next send uses that site's URL/rules/login."""
+        with self._conn() as db:
+            db.execute("UPDATE conversations SET target_id = ? WHERE id = ?", (target_id, conversation_id))
+        return self.get_conversation(conversation_id)
+
     def delete_conversation(self, conversation_id: int) -> list[int]:
         """Delete a chat with its messages, runs, steps and bugs (cascade).
 
@@ -300,3 +306,11 @@ class Store:
         rank = {s: i for i, s in enumerate(SEVERITY_ORDER)}
         bugs.sort(key=lambda b: rank.get(b["severity"], len(rank)))  # stable: keeps id order within a severity
         return bugs
+
+    def clear_bugs(self, conversation_id: int) -> int:
+        """Delete every bug logged for this chat so the next run starts a clean report."""
+        with self._conn() as db:
+            cur = db.execute(
+                "DELETE FROM bugs WHERE run_id IN (SELECT id FROM runs WHERE conversation_id = ?)",
+                (conversation_id,))
+            return cur.rowcount

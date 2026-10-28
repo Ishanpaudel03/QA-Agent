@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from qa_agent.cli import _env_int, _parse
 from qa_agent.env import load_dotenv
 
 SAMPLE = """\
@@ -40,6 +41,24 @@ class LoadDotenvTest(unittest.TestCase):
 
     def test_missing_file_is_fine(self):
         self.assertEqual(load_dotenv(Path(tempfile.mkdtemp()) / ".env"), [])
+
+
+class MaxStepsEnvTest(unittest.TestCase):
+    def test_env_int_reads_number_or_falls_back(self):
+        with mock.patch.dict(os.environ, {"QA_AGENT_MAX_STEPS": "80"}, clear=True):
+            self.assertEqual(_env_int("QA_AGENT_MAX_STEPS", 40), 80)
+        with mock.patch.dict(os.environ, {"QA_AGENT_MAX_STEPS": "nope"}, clear=True):
+            self.assertEqual(_env_int("QA_AGENT_MAX_STEPS", 40), 40)
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(_env_int("QA_AGENT_MAX_STEPS", 40), 40)
+
+    def test_serve_default_max_steps_comes_from_env(self):
+        with mock.patch.dict(os.environ, {"QA_AGENT_MAX_STEPS": "80"}, clear=True):
+            self.assertEqual(_parse(["serve"]).max_steps, 80)
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(_parse(["serve"]).max_steps, 40)
+        with mock.patch.dict(os.environ, {"QA_AGENT_MAX_STEPS": "80"}, clear=True):
+            self.assertEqual(_parse(["serve", "--max-steps", "20"]).max_steps, 20)
 
 
 if __name__ == "__main__":

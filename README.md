@@ -156,7 +156,7 @@ On the bundled demo shop the result should be **PASS, FAIL, FAIL** (two bugs are
 |---|---|---|
 | `--provider` | `gemini` | `gemini` or `openrouter` |
 | `--model` | provider default | e.g. `google/gemini-3.8-flash` on OpenRouter |
-| `--max-steps` | 30 (run) / 40 (explore) | action budget per run |
+| `--max-steps` | 30 (run) / 40 (explore), or `$QA_AGENT_MAX_STEPS` | action budget per run |
 | `--headed` | off | show the browser window |
 | `--vision` | off | send a screenshot with every step |
 

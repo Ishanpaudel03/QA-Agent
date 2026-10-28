@@ -4,15 +4,17 @@ import { api, SEVERITIES, type Bug, type Severity } from "../api";
 interface Props {
   conversationId: number;
   bugs: Bug[];
+  onCleared: () => void;
   onOpenImage: (url: string) => void;
   onClose: () => void;
 }
 
 /** The chat's bug log: every bug from every run in this chat, most severe first. */
-export function BugPanel({ conversationId, bugs, onOpenImage, onClose }: Props) {
+export function BugPanel({ conversationId, bugs, onCleared, onOpenImage, onClose }: Props) {
   const [severity, setSeverity] = useState<Severity | "all">("all");
   const [showAuto, setShowAuto] = useState(false);
   const [openId, setOpenId] = useState<number | null>(null);
+  const [clearing, setClearing] = useState(false);
 
   const agentBugs = bugs.filter((b) => b.source === "agent");
   const autoCount = bugs.length - agentBugs.length;
@@ -20,11 +22,33 @@ export function BugPanel({ conversationId, bugs, onOpenImage, onClose }: Props) 
   const shown = severity === "all" ? pool : pool.filter((b) => b.severity === severity);
   const count = (s: Severity) => pool.filter((b) => b.severity === s).length;
 
+  async function clearBugs() {
+    if (bugs.length === 0 || clearing) return;
+    if (!confirm("Clear the bug log? New runs will start with an empty report.")) return;
+    setClearing(true);
+    try {
+      await api.clearBugs(conversationId);
+      setOpenId(null);
+      onCleared();
+    } finally {
+      setClearing(false);
+    }
+  }
+
   return (
     <aside className="bugs" aria-label="Bug log">
       <header className="bugs-head">
         <h2>Bug log <span className="count">{agentBugs.length}</span></h2>
         <div className="bugs-actions">
+          <button
+            className="btn small ghost"
+            onClick={clearBugs}
+            disabled={bugs.length === 0 || clearing}
+            title="Clear bug log"
+            aria-label="Clear bug log"
+          >
+            ↻
+          </button>
           <a className="btn small ghost" href={api.bugsCsvUrl(conversationId)} download>Export CSV</a>
           <button className="btn small ghost close-bugs" onClick={onClose} aria-label="Close bug log">✕</button>
         </div>

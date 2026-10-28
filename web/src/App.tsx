@@ -95,6 +95,7 @@ export function App() {
           <ChatView
             key={detail.conversation.id}
             detail={detail}
+            targets={targets}
             apiKeySet={status?.api_key_set ?? true}
             bugCount={bugs.filter((b) => b.source === "agent").length}
             onReload={reloadChat}
@@ -107,6 +108,7 @@ export function App() {
           <BugPanel
             conversationId={detail.conversation.id}
             bugs={bugs}
+            onCleared={() => { setBugs([]); loadLists(); }}
             onOpenImage={setImage}
             onClose={() => setBugsOpen(false)}
           />
