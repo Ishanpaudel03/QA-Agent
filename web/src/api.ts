@@ -2,12 +2,12 @@
 // JSON the routes in qa_agent/server.py return, so a field renamed on the server
 // shows up here as a compile error instead of a blank screen.
 
-export type Severity = "critical" | "major" | "minor" | "trivial" | "unrated";
+export type Severity = "critical" | "major" | "minor" | "unrated";
 export type RunMode = "explore" | "run";
 export type RunStatus = "queued" | "running" | "done" | "error" | "cancelled";
 export type Verdict = "PASS" | "FAIL" | "BLOCKED";
 
-export const SEVERITIES: Severity[] = ["critical", "major", "minor", "trivial", "unrated"];
+export const SEVERITIES: Severity[] = ["critical", "major", "minor", "unrated"];
 
 export interface Status {
   model: string;

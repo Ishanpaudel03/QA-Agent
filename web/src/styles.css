@@ -16,7 +16,7 @@
   --critical: #a3122a;
   --major: #c4512b;
   --minor: #8a6a00;
-  --trivial: #5b6b74;
+  --unrated: #5b6b74;
   --font: "Inter var", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --radius: 8px;
@@ -27,7 +27,7 @@
     --bg: #0e1518; --surface: #151f24; --sunken: #1b272d; --fg: #e2ebee; --muted: #93a6ae;
     --line: #26353c; --accent: #4cbdd6; --accent-fg: #062a33; --accent-soft: #15333d;
     --pass: #5cc98c; --fail: #f07a70; --warn: #e0ad4c;
-    --critical: #ff6b81; --major: #ff9466; --minor: #e3c25a; --trivial: #93a6ae;
+    --critical: #ff6b81; --major: #ff9466; --minor: #e3c25a; --unrated: #93a6ae;
     color-scheme: dark;
   }
 }
@@ -215,7 +215,7 @@ code { font-family: var(--mono); font-size: 12.5px; }
 .bug-empty { color: var(--muted); padding: 12px 8px; }
 .bug { border-radius: 6px; border-left: 3px solid var(--sev, var(--line)); background: var(--bg); }
 .sev-critical { --sev: var(--critical); } .sev-major { --sev: var(--major); }
-.sev-minor { --sev: var(--minor); } .sev-trivial, .sev-unrated { --sev: var(--trivial); }
+.sev-minor { --sev: var(--minor); } .sev-unrated { --sev: var(--unrated); }
 .chip.sev-critical, .chip.sev-major, .chip.sev-minor { color: var(--sev); border-color: var(--sev); }
 .chip.on.sev-critical, .chip.on.sev-major, .chip.on.sev-minor { background: var(--sev); color: var(--surface); }
 .bug-row {

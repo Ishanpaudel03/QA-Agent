@@ -4,6 +4,28 @@ Newest entries at the top.
 
 ---
 
+## [2026-10-29] Dropped the `trivial` severity level
+
+**What we built:** Removed `trivial` from the bug severity scale. The agent can now rate a bug `critical`, `major`, or `minor`. Kept `unrated` — it is not a rating the agent chooses but the default bucket for auto-detected console/network errors and for any bug saved without a severity.
+
+**Why:** A senior QA engineer reviewed the scale and said `trivial` adds no useful signal — in practice those bugs are just `minor`. Three rated levels (critical/major/minor) is the standard practical triage scale (like P1/P2/P3), so dropping `trivial` makes the agent's choice simpler without losing anything.
+
+**Alternatives considered:**
+- Keep `trivial`: it was rarely distinguishable from `minor`, so it only added noise to the scale.
+- Also remove `unrated`: rejected. `unrated` is a *default*, not a choice — auto-detected errors (a 500 response, a JS console error) have no severity anyone assigned, and the DB needs a fallback value. Removing it would force auto-detected noise to masquerade as a rated finding.
+
+**Trade-offs / limitations:** Old bugs already saved as `trivial` are not rewritten. Nothing breaks — the severity sort uses `rank.get(severity, last)`, so any leftover `trivial` bug simply sorts to the bottom (where it was anyway).
+
+**Key terms:**
+- *Severity:* how bad a bug is. Now `critical` > `major` > `minor`, with `unrated` for machine-detected errors.
+- *Enum:* a fixed list of allowed values. The agent's tool schema uses one so the model can only return a severity from the list.
+
+**Files touched:** `qa_agent/agent.py` (tool schemas), `qa_agent/report.py` (`SEVERITY_ORDER`), `web/src/api.ts`, `web/src/styles.css`, `tests/test_report.py`
+
+**Interview line:** "We cut the severity scale to critical/major/minor on a senior QA's advice, but kept a separate `unrated` bucket so machine-detected errors are never dressed up as a rating a person made."
+
+---
+
 ## [2026-10-18] Visible browser per run, a login bar, and stopping at login pages
 
 **What we built:**

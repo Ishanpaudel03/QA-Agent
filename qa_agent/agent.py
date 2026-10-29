@@ -90,7 +90,7 @@ TOOLS = [
          "bugs": {"type": "array", "items": {
              "type": "object", "properties": {
                  "title": {"type": "string"},
-                 "severity": {"type": "string", "enum": ["critical", "major", "minor", "trivial"]},
+                 "severity": {"type": "string", "enum": ["critical", "major", "minor"]},
                  "steps_to_reproduce": {"type": "array", "items": {"type": "string"}},
                  "expected": {"type": "string"}, "actual": {"type": "string"}},
              "required": ["title", "severity", "steps_to_reproduce", "expected", "actual"]}}},
@@ -134,7 +134,7 @@ EXPLORE_TOOLS = _BROWSER_TOOLS + [
     {"name": "report_bug", "description": "Record one bug as soon as you find it. A screenshot of the current page is attached automatically.",
      "parameters": {"type": "object", "properties": {
          "title": {"type": "string", "description": "Short, specific: what is wrong, where."},
-         "severity": {"type": "string", "enum": ["critical", "major", "minor", "trivial"]},
+         "severity": {"type": "string", "enum": ["critical", "major", "minor"]},
          "steps_to_reproduce": {"type": "array", "items": {"type": "string"}},
          "expected": {"type": "string"}, "actual": {"type": "string"},
          "evidence": {"type": "string", "description": "Exact quoted text, element state, URL or event."}},

@@ -11,7 +11,7 @@ from pathlib import Path
 from .agent import CaseResult
 
 ICON = {"PASS": "✅ PASS", "FAIL": "❌ FAIL", "BLOCKED": "⚠️ BLOCKED"}
-SEVERITY_ORDER = ["critical", "major", "minor", "trivial", "unrated"]
+SEVERITY_ORDER = ["critical", "major", "minor", "unrated"]
 BUG_COLUMNS = ["severity", "title", "test", "source", "url", "steps_to_reproduce",
                "expected", "actual", "evidence", "screenshot"]
 

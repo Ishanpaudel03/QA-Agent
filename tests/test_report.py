@@ -18,7 +18,7 @@ def result(slug, bugs, events=()):
 class BugLogTest(unittest.TestCase):
     def test_writes_md_and_csv_sorted_by_severity_with_auto_errors(self):
         results = [
-            result("cart", [{"title": "Typo in footer", "severity": "trivial", "steps_to_reproduce": [],
+            result("cart", [{"title": "Typo in footer", "severity": "minor", "steps_to_reproduce": [],
                              "expected": "", "actual": ""}],
                    events=[{"kind": "network", "text": "GET /api -> HTTP 500"},
                            {"kind": "network", "text": "GET /api -> HTTP 500"},   # duplicate: logged once
