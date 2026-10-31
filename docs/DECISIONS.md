@@ -31,6 +31,30 @@ Newest entries at the top.
 
 ---
 
+## [2026-10-29] Resizable bug log panel
+
+**What we built:** A drag handle (a *resize handle*, also called a splitter) on the left edge of the bug log. Dragging it changes the panel's width, which is remembered in the browser between sessions.
+
+**Why:** The bug log was a fixed 360px column. Opening a bug with long steps/expected/actual text meant reading in a narrow strip with no way to widen it.
+
+**How it works:** The three-column app grid now sizes the bug log from a CSS variable (`--bugs-w`, default 360px) instead of a hard-coded width. A thin absolutely-positioned strip over the panel's left border listens for pointer drags and updates that variable; the final width is saved to `localStorage`. The width is clamped (min 280px; and at least 520px is always kept for the sidebar + chat) so nothing can be dragged away to nothing. On narrow screens the panel is a slide-in overlay, so the handle is hidden there.
+
+**Alternatives considered:**
+- CSS `resize: horizontal`: the browser's native resizer only grips the bottom-right corner and doesn't drive a grid column, so it can't widen a right-hand panel properly.
+- A state/layout library (e.g. react-resizable-panels): overkill for one divider, and adds a dependency we don't need.
+
+**Trade-offs / limitations:** The saved width lives only in this browser (not synced across devices). Pointer events cover mouse and touch; very old browsers without pointer events aren't handled.
+
+**Key terms:**
+- *Resize handle / splitter:* the draggable strip between two panels that changes their relative size.
+- *CSS variable:* a named value (here `--bugs-w`) that CSS reads, so JavaScript can change the layout by setting one number.
+
+**Files touched:** `web/src/components/BugPanel.tsx`, `web/src/styles.css`
+
+**Interview line:** "The bug log is resizable by dragging its edge — the grid column reads a CSS variable that a pointer-drag handler updates and persists, so there's no layout library involved."
+
+---
+
 ## [2026-10-29] Dropped the `trivial` severity level
 
 **What we built:** Removed `trivial` from the bug severity scale. The agent can now rate a bug `critical`, `major`, or `minor`. Kept `unrated` — it is not a rating the agent chooses but the default bucket for auto-detected console/network errors and for any bug saved without a severity.

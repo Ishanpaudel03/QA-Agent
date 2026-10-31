@@ -1,5 +1,16 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, SEVERITIES, type Bug, type Severity } from "../api";
+
+// The panel's width is kept in a CSS variable on the page root and remembered
+// between sessions. 280px keeps the content readable; the max leaves room so the
+// sidebar and chat can never be squeezed away.
+const WIDTH_KEY = "qa-agent.bugsWidth";
+const MIN_WIDTH = 280;
+const KEEP_FOR_REST = 520; // px reserved for sidebar + chat
+
+function setBugsWidth(px: number) {
+  document.documentElement.style.setProperty("--bugs-w", `${px}px`);
+}
 
 interface Props {
   conversationId: number;
@@ -15,6 +26,35 @@ export function BugPanel({ conversationId, bugs, onCleared, onOpenImage, onClose
   const [showAuto, setShowAuto] = useState(false);
   const [openId, setOpenId] = useState<number | null>(null);
   const [clearing, setClearing] = useState(false);
+
+  // Restore the saved width once, on first render.
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(WIDTH_KEY);
+      if (saved) setBugsWidth(Number(saved));
+    } catch { /* private mode: keep the default width */ }
+  }, []);
+
+  // Drag the left-edge handle to resize. The panel is flush to the window's right
+  // edge, so its width is simply the distance from the pointer to that edge.
+  function startResize(e: React.PointerEvent) {
+    e.preventDefault();
+    let width = 0;
+    const onMove = (ev: PointerEvent) => {
+      const max = Math.max(MIN_WIDTH, window.innerWidth - KEEP_FOR_REST);
+      width = Math.min(max, Math.max(MIN_WIDTH, window.innerWidth - ev.clientX));
+      setBugsWidth(width);
+    };
+    const stop = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", stop);
+      document.body.style.userSelect = "";
+      if (width) try { localStorage.setItem(WIDTH_KEY, String(width)); } catch { /* private mode */ }
+    };
+    document.body.style.userSelect = "none"; // don't select text while dragging
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", stop);
+  }
 
   const agentBugs = bugs.filter((b) => b.source === "agent");
   const autoCount = bugs.length - agentBugs.length;
@@ -37,6 +77,14 @@ export function BugPanel({ conversationId, bugs, onCleared, onOpenImage, onClose
 
   return (
     <aside className="bugs" aria-label="Bug log">
+      <div
+        className="bugs-resizer"
+        onPointerDown={startResize}
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize bug log"
+        title="Drag to resize"
+      />
       <header className="bugs-head">
         <h2>Bug log <span className="count">{agentBugs.length}</span></h2>
         <div className="bugs-actions">
