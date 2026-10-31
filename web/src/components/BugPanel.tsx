@@ -72,6 +72,11 @@ export function BugPanel({ conversationId, bugs, onCleared, onOpenImage, onClose
   const shown = severity === "all" ? pool : pool.filter((b) => b.severity === severity);
   const count = (s: Severity) => pool.filter((b) => b.severity === s).length;
 
+  // Opens what is on screen (so it respects the severity filter); already-open bugs stay open.
+  function expandAll() {
+    setOpenIds((prev) => new Set([...prev, ...shown.map((b) => b.id)]));
+  }
+
   async function clearBugs() {
     if (bugs.length === 0 || clearing) return;
     if (!confirm("Clear the bug log? New runs will start with an empty report.")) return;
@@ -129,6 +134,15 @@ export function BugPanel({ conversationId, bugs, onCleared, onOpenImage, onClose
           <input id="show-auto" type="checkbox" checked={showAuto} onChange={(e) => setShowAuto(e.target.checked)} />
           Include {autoCount} auto-detected console/network error{autoCount === 1 ? "" : "s"}
         </label>
+      )}
+
+      {shown.length > 0 && (
+        <div className="bug-tools">
+          <button className="btn small ghost" onClick={expandAll}>Expand all</button>
+          <button className="btn small ghost" onClick={() => setOpenIds(new Set())} disabled={openIds.size === 0}>
+            Collapse all
+          </button>
+        </div>
       )}
 
       <ul className="bug-list">

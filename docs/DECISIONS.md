@@ -6,20 +6,20 @@ Newest entries at the top.
 
 ## [2026-10-31] Several bugs can be expanded at once in the bug log
 
-**What we built:** Clicking a bug in the bug log now toggles only that bug open or closed. Opening a second bug no longer closes the first.
+**What we built:** Clicking a bug in the bug log now toggles only that bug open or closed. Opening a second bug no longer closes the first. "Expand all" and "Collapse all" buttons sit above the list: expand opens the bugs currently shown (so it follows the severity filter), collapse closes everything.
 
 **Why:** The panel remembered "which bug is open" as a single id, so opening one replaced the other (an *accordion*). Comparing two related bugs, such as two findings on the same page, meant opening and closing them back and forth.
 
 **Alternatives considered:**
 - Keep the accordion: simplest, but it's what made comparing bugs awkward.
-- "Expand all / Collapse all" buttons: useful with many bugs, but extra UI nobody asked for yet. Left for later.
+- Only the per-bug toggle, no bulk buttons: we first left the buttons out as extra UI, then added them on request. With many bugs, opening them one by one is slow.
 - Open every bug by default: long bugs with screenshots would make the list huge.
 
 **Trade-offs / limitations:** The list can get long with many bugs open. Open bugs stay open when the severity filter changes (ids are stable), and only the "clear bug log" button collapses everything.
 
 **Key terms:** *Set*: a collection that holds each value at most once. We store the open bug ids in one. *Accordion*: a list where opening one item closes the others.
 
-**Files touched:** `web/src/components/BugPanel.tsx`, `docs/DECISIONS.md`
+**Files touched:** `web/src/components/BugPanel.tsx`, `web/src/styles.css`, `docs/DECISIONS.md`
 
 **Interview line:** "I replaced a single `openId` with a `Set` of open ids, and copy the set on each toggle because React only re-renders when it gets a new object."
 
