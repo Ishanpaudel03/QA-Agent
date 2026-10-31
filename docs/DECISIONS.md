@@ -4,6 +4,29 @@ Newest entries at the top.
 
 ---
 
+## [2026-10-31] Action errors now say WHY they failed (disabled, covered, hidden)
+
+**What we built:** When a click or type times out, the error the agent receives now includes the real reason from Playwright's call log, for example "it is disabled ... a required field before it is still empty or invalid" or "something is covering it: `<div class="modal-backdrop">`". The old "the element may no longer exist; ids change" hint now appears only when the element was never found. Both prompts also tell the model to read an error's reason and never repeat the same failing action more than twice.
+
+**Why:** In run #36 the agent clicked a disabled "Add Card Details" button four times. Playwright had said `element is not enabled`, but we kept only its first line (`Timeout 5000ms exceeded`) and added the stale-id hint. The agent believed its ids were stale, re-read the page, and spent roughly 14 of 37 steps (including a phone-number detour) on a problem that was really "fill the card fields first".
+
+**How it works:** Playwright retries an action until it is *actionable* (visible, enabled, stable, not covered) and writes what it saw each time into a call log. `_failure_hint()` reads that log from the end, because the newest line is the state the element was still in when we gave up, and maps known phrases to plain advice. The covering element is quoted (cut to 160 characters) so the agent can see what to close.
+
+**Alternatives considered:**
+- Pass Playwright's whole call log to the model: accurate, but long and repetitive, and it costs tokens on every failed step.
+- Check "is it disabled?" before clicking and fail instantly: saves the 5-second wait, but wrongly fails buttons that enable a moment after typing (async validation), which Playwright's wait handles correctly.
+- Only add a prompt rule: the model cannot follow advice about a reason it was never shown.
+
+**Trade-offs / limitations:** The mapping depends on Playwright's wording, so a future version could rename a phrase. Unknown reasons fall back to a generic "exists but was not ready" message, and the tests pin the wording from Playwright 1.60. We still wait the full 5 seconds before reporting. A button made to *look* disabled with CSS only (no `disabled` attribute) is not flagged as disabled in the observation, and the click would succeed or fail for other reasons.
+
+**Key terms:** *Actionability*: the checks Playwright waits for before it clicks or types (visible, enabled, stable, not covered). *Call log*: the step-by-step notes Playwright attaches to a timeout error.
+
+**Files touched:** `qa_agent/browser.py`, `qa_agent/agent.py`, `tests/test_browser_errors.py`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`
+
+**Interview line:** "Our error handler kept only the first line of Playwright's timeout, which hid that a button was disabled and sent the agent chasing stale ids, so I parse the call log and give the model the actual reason."
+
+---
+
 ## [2026-10-31] The agent can see and fill fields inside iframes (payment forms)
 
 **What we built:** The page scan now covers every visible iframe, nested ones included, with one shared list of element ids. Frame elements appear under an `--- in iframe host "title" ---` header, with up to 500 characters of that frame's text (so card validation messages are readable). `scroll` aims first (at a chosen element, else mid-screen). Card-like fields are masked, and what the agent types into them is hidden in the saved step.

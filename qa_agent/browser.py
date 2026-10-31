@@ -177,6 +177,46 @@ def _short_error(exc: Exception) -> str:
     return str(exc).strip().splitlines()[0][:300]
 
 
+# Playwright's first error line is just "Timeout 5000ms exceeded". The reason is in its call
+# log below it, e.g. "- element is not enabled". The newest log line is the state the element
+# was still in when we gave up, so the hint is read from the end of the log.
+_BLOCKED_REASONS = [
+    ("intercepts pointer events", None),  # filled in below: it names the element in the way
+    ("element is not enabled", "it is disabled, so it can't be used yet. A disabled button usually means a "
+                               "required field before it is still empty or invalid: fix those first, "
+                               "and don't repeat this action."),
+    ("element is not visible", "it is hidden. Open the menu, tab or section that contains it first."),
+    ("element is not editable", "it is read-only, so text can't be typed into it."),
+    ("element is not stable", "it keeps moving (an animation). Wait a moment, then try again."),
+    ("element is outside of the viewport", "it is outside the visible area. Scroll to it first."),
+]
+
+
+def _failure_hint(exc: Exception) -> str:
+    """Tell the agent WHY an action on an element failed, so it fixes the cause instead of guessing.
+
+    Before this, every timeout said "the element may no longer exist; ids change", which sent the
+    agent re-reading ids while the real reason (a disabled button) was in the part we dropped.
+    """
+    text = str(exc)
+    if "strict mode" in text:
+        return " (more than one element matched that id; use the ids from the latest observation)"
+    if "Timeout" not in text:
+        return ""
+    for line in reversed(text.splitlines()):
+        for marker, reason in _BLOCKED_REASONS:
+            if marker in line:
+                if reason is None:  # "<div class="modal-backdrop"> intercepts pointer events"
+                    blocker = line.replace("intercepts pointer events", "").strip(" -")[:160]
+                    return (f" Reason: something is covering it: {blocker}. Close or finish that first "
+                            "(a popup, banner or overlay), then try again.")
+                return f" Reason: {reason}"
+    if "locator resolved to" in text:
+        return " The element exists but was not ready for the action in time (disabled, covered or still moving)."
+    return (" (the element may no longer exist; ids change after each observation, so use the ids "
+            "from the latest observation)")
+
+
 class Browser:
     def __init__(self, artifacts_dir: Path, headless: bool = True, viewport=(1280, 800),
                  session: Path | None = None):
@@ -332,9 +372,8 @@ class Browser:
             return self._execute(name, args)
         except PlaywrightError as e:
             msg = _short_error(e)
-            if "element_id" in args and ("Timeout" in msg or "strict mode" in msg):
-                msg += (f" (element [{args['element_id']}] may no longer exist; ids change after each"
-                        " observation, so use the ids from the latest observation)")
+            if "element_id" in args:
+                msg += _failure_hint(e)
             return f"ERROR: {msg}"
         except ValueError as e:
             return f"ERROR: {e}"
