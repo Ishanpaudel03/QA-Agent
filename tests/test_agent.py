@@ -56,6 +56,9 @@ class FakeBrowser:
     def observe(self):
         return "[1] button \"Go\""
 
+    def is_sensitive(self, element_id):
+        return False
+
     def screenshot(self, filename):
         return self.dir / filename, "QUJD"
 

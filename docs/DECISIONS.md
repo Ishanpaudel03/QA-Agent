@@ -4,6 +4,37 @@ Newest entries at the top.
 
 ---
 
+## [2026-10-31] The agent can see and fill fields inside iframes (payment forms)
+
+**What we built:** The page scan now covers every visible iframe, nested ones included, with one shared list of element ids. Frame elements appear under an `--- in iframe host "title" ---` header, with up to 500 characters of that frame's text (so card validation messages are readable). `scroll` aims first (at a chosen element, else mid-screen). Card-like fields are masked, and what the agent types into them is hidden in the saved step.
+
+**Why:** On a payment page the card fields live in a cross-origin iframe. The scan ran only in the main frame, so the model had no ids for them. It could only scroll, and the scroll hit the page behind the popup because Playwright's pointer starts at the top-left corner.
+
+**How it works:** `INDEX_JS` now takes `[startId, budget]` and runs once per frame, so ids stay unique. `Browser._id_frame` remembers which frame owns each id, and `_loc()` searches that frame. Each frame is guaranteed 30 element slots, so a long page can't crowd the iframe out of the 150-element cap. Hidden or tiny frames (under 20px, such as trackers) are skipped. A blank frame gets two extra seconds once, because payment forms often render after the page has settled. A frame that disappears mid-scan is skipped without losing the page.
+
+**Card privacy:** Fields whose name, id, label, placeholder or `autocomplete` look like card data show `value="(16 characters)"` (length only, so the agent can still check its input). `run_case` asks `browser.is_sensitive()` *before* acting (ids are rebuilt by the next observation) and stores `"(hidden: card field)"` instead of the typed text, so the number never reaches the database or `report.json`. The prompt also says payment values come only from the test case, and that a missing one means BLOCKED.
+
+**Alternatives considered:**
+- A `switch_frame` tool: extra model calls, and the model must know to use it.
+- Clicking screen coordinates from screenshots: needs vision, costs more tokens, less reliable. Possible later as a fallback.
+- Provider-specific selectors (for example Stripe's): break on any other provider.
+- Playwright's built-in AI snapshot: likely needs a newer Playwright than our pin, and we'd lose our compact format and the "pointer cursor means clickable" rule.
+
+**Trade-offs / limitations:**
+- Tested against a *local simulation* (two servers on different ports = different origins), not a live Stripe or PayPal page. Please try a real test-mode checkout.
+- The mask errs on the side of hiding, so a field like "Card holder name" is also masked. That is harmless but can surprise.
+- A card number the tester writes in the chat or test case is stored as written. Use public test cards only, on a site in the provider's test mode (the agent cannot check this).
+- Not built yet: reading a field back and retyping slowly when a formatted card input rejects an instant fill, shadow DOM, and popup or 3-D Secure windows outside the page.
+- Observations are longer when frames are present, and the new tests take about 30 seconds (each one settles a real page).
+
+**Key terms:** *iframe*: a web page embedded inside another. *Origin*: scheme + host + port; a different port is a different origin, which is why the page's own scripts cannot reach into a payment iframe. *Frame* (Playwright): the browser's view of the page or one iframe, each with its own document.
+
+**Files touched:** `qa_agent/browser.py`, `qa_agent/agent.py`, `tests/test_frames.py`, `tests/test_agent.py`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`
+
+**Interview line:** "The agent's page scan stopped at iframe borders, so I made it scan each frame with one shared id space and an id-to-frame map, and masked card fields so test numbers never reach the database."
+
+---
+
 ## [2026-10-31] Several bugs can be expanded at once in the bug log
 
 **What we built:** Clicking a bug in the bug log now toggles only that bug open or closed. Opening a second bug no longer closes the first. "Expand all" and "Collapse all" buttons sit above the list: expand opens the bugs currently shown (so it follows the severity filter), collapse closes everything.

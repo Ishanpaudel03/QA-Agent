@@ -20,15 +20,21 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import Frame, Page, sync_playwright
 
 MAX_ELEMENTS = 150
 MAX_TEXT_CHARS = 4000
 
-# Runs inside the page. Finds visible interactive elements, tags them with
-# data-qa-id, and returns a compact description of each.
+# Embedded frames (payment forms, widgets). Each visible frame is scanned like the page itself.
+MIN_FRAME_PX = 20        # smaller frames are trackers/ads: skip them
+FRAME_RESERVE = 30       # element slots every frame is guaranteed, so a long page can't crowd it out
+FRAME_TEXT_CHARS = 500   # enough for a validation message inside the frame, cheap in tokens
+
+# Runs inside ONE frame (the page or an iframe). Finds visible interactive elements, tags them
+# with data-qa-id, and returns a compact description of each. Takes [startId, budget]: ids keep
+# counting across frames so every id on screen is unique, and the budget is this frame's share.
 INDEX_JS = r"""
-() => {
+([startId, budget]) => {
   const SEL = [
     'a[href]', 'button', 'input:not([type=hidden])', 'select', 'textarea', 'summary',
     '[role=button]', '[role=link]', '[role=checkbox]', '[role=radio]', '[role=switch]',
@@ -54,8 +60,16 @@ INDEX_JS = r"""
   const ordered = [...nodes].sort((a, b) =>
     a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
 
+  // Card details must never reach the report or database, so fields that look like card
+  // fields get their value hidden (only its length is shown, so the agent can still check
+  // that its input landed). Erring on the side of hiding: a false positive costs nothing.
+  const CARD = /\bcard|card\b|cvc|cvv|csc|security.?code|\bexp(iry|iration)?\b|\bcc-/i;
+  const looksLikeCard = el => CARD.test([
+    el.getAttribute('autocomplete'), el.getAttribute('name'), el.id,
+    el.getAttribute('aria-label'), el.getAttribute('placeholder')].join(' '));
+
   const out = [];
-  let n = 0;
+  let n = startId;
   for (const el of ordered) {
     const r = el.getBoundingClientRect();
     const st = getComputedStyle(el);
@@ -85,23 +99,30 @@ INDEX_JS = r"""
     }
     const id = ++n;
     el.setAttribute('data-qa-id', String(id));
+    const type = el.getAttribute('type');
+    const sensitive = (tag === 'input' || tag === 'textarea') && !['checkbox', 'radio', 'submit', 'button'].includes(type)
+      && looksLikeCard(el);
     let value;
-    if (isField) value = el.getAttribute('type') === 'password' && el.value ? '••••' : el.value;
+    if (isField) {
+      if (sensitive) value = el.value ? `(${el.value.length} characters)` : '';
+      else value = type === 'password' && el.value ? '••••' : el.value;
+    }
     out.push({
       id, tag, text: clean(text), ctx,
-      type: el.getAttribute('type'),
+      type,
       value: value === undefined ? undefined : String(value).slice(0, 80),
+      sensitive,
       checked: el.checked === true,
       disabled: el.disabled === true || el.getAttribute('aria-disabled') === 'true',
       href: el.getAttribute('href'),
       clickable: !el.matches(SEL),
       inViewport: r.top < innerHeight && r.bottom > 0,
     });
-    if (n >= %d) break;
+    if (n - startId >= budget) break;
   }
   return out;
 }
-""" % MAX_ELEMENTS
+"""
 
 
 # Resolves once the page has had no DOM changes for quietMs, or after capMs at the latest.
@@ -146,6 +167,12 @@ def _fmt_element(e: dict, ambiguous: bool = False) -> str:
     return s
 
 
+def _fmt_elements(elements: list[dict]) -> str:
+    # Identical labels in the same frame get their surrounding text added, to tell them apart.
+    counts = Counter((e["tag"], e["text"]) for e in elements)
+    return "\n".join(_fmt_element(e, counts[(e["tag"], e["text"])] > 1) for e in elements)
+
+
 def _short_error(exc: Exception) -> str:
     return str(exc).strip().splitlines()[0][:300]
 
@@ -162,6 +189,11 @@ class Browser:
         self.events: list[dict] = []  # every console/network/dialog event, for the report
         self._cursor = 0  # events already shown to the agent
         self._known_pages: list[Page] = []
+        # Rebuilt by every observe(): which frame an id lives in (absent = the page itself),
+        # and which ids are card-like fields whose typed text must not be stored.
+        self._id_frame: dict[int, Frame] = {}
+        self._sensitive: set[int] = set()
+        self._waited_frames: set[Frame] = set()  # frames we already gave extra time to render
 
     # ---------- lifecycle ----------
 
@@ -247,10 +279,50 @@ class Browser:
             return 0
 
     def _loc(self, element_id):
-        loc = self.page.locator(f'[data-qa-id="{int(element_id)}"]')
-        if loc.count() == 0:
-            raise ValueError(f"element [{element_id}] is not on the page; use ids from the latest observation")
+        gone = ValueError(f"element [{element_id}] is not on the page; use ids from the latest observation")
+        # The element may live inside an iframe, where the page's own locator can't reach.
+        frame = self._id_frame.get(int(element_id), self.page.main_frame)
+        try:
+            loc = frame.locator(f'[data-qa-id="{int(element_id)}"]')
+            if loc.count() == 0:
+                raise gone
+        except PlaywrightError:
+            raise gone from None  # the frame navigated away or was removed since the last observation
         return loc
+
+    def is_sensitive(self, element_id) -> bool:
+        """True for card-like fields (as of the latest observation): never store what is typed in them."""
+        try:
+            return int(element_id) in self._sensitive
+        except (TypeError, ValueError):
+            return False
+
+    # ---------- frames ----------
+
+    def _visible_child_frames(self, frame: Frame | None = None) -> list[Frame]:
+        """Iframes worth scanning, nested ones included, in document order.
+
+        Hidden or tiny frames (trackers, ads, payment-provider helper frames) are skipped:
+        they have nothing a person could interact with and would only cost tokens.
+        """
+        found = []
+        for child in (frame or self.page.main_frame).child_frames:
+            try:
+                box = None if child.is_detached() else child.frame_element().bounding_box()
+            except PlaywrightError:
+                continue  # removed while we looked
+            if box and box["width"] >= MIN_FRAME_PX and box["height"] >= MIN_FRAME_PX:
+                found.append(child)
+                found += self._visible_child_frames(child)
+        return found
+
+    def _frame_label(self, frame: Frame) -> str:
+        host = urlparse(frame.url).hostname or frame.url or "about:blank"
+        try:
+            title = frame.frame_element().get_attribute("title")
+        except PlaywrightError:
+            title = None
+        return f'{host} "{title}"' if title else host
 
     # ---------- actions ----------
 
@@ -305,6 +377,13 @@ class Browser:
             return f"Pressed {a['key']}"
         if name == "scroll":
             dy = 600 if a.get("direction", "down") == "down" else -600
+            # The wheel scrolls whatever is under the pointer, and Playwright's pointer starts in
+            # the top-left corner: with a popup open that is the backdrop, so the page behind
+            # scrolled instead of the popup. Aim first: at the chosen element, else mid-screen.
+            if a.get("element_id") is not None:
+                self._loc(a["element_id"]).hover(timeout=5000)
+            else:
+                p.mouse.move(self.viewport["width"] / 2, self.viewport["height"] / 2)
             p.mouse.wheel(0, dy)
             p.wait_for_timeout(400)
             return f"Scrolled {a.get('direction', 'down')}"
@@ -326,7 +405,12 @@ class Browser:
         """Text snapshot of the current page plus any new console/network/dialog events."""
         for attempt in range(4):
             try:
-                elements = self.page.evaluate(INDEX_JS)
+                self._id_frame, self._sensitive = {}, set()
+                children = self._visible_child_frames()
+                # The page keeps what the frames don't need, but never less than one frame's share.
+                main_budget = max(FRAME_RESERVE, MAX_ELEMENTS - FRAME_RESERVE * len(children))
+                elements = self.page.evaluate(INDEX_JS, [0, main_budget])
+                self._sensitive |= {e["id"] for e in elements if e["sensitive"]}
                 text = self.page.evaluate("() => document.body ? document.body.innerText : ''")
                 title = self.page.title()
             except PlaywrightError:
@@ -343,7 +427,7 @@ class Browser:
         if len(text) > MAX_TEXT_CHARS:
             text = text[:MAX_TEXT_CHARS] + "\n…(truncated, scroll or act to see more)"
 
-        label_counts = Counter((e["tag"], e["text"]) for e in elements)
+        frame_blocks = self._observe_frames(children, start_id=len(elements))
         new_events = self.events[self._cursor:]
         self._cursor = len(self.events)
 
@@ -352,7 +436,8 @@ class Browser:
             f"Title: {title}",
             "",
             "--- Interactive elements ---",
-            "\n".join(_fmt_element(e, label_counts[(e["tag"], e["text"])] > 1) for e in elements) or "(none)",
+            _fmt_elements(elements) or "(none)",
+            *frame_blocks,
             "",
             "--- Visible text ---",
             text or "(empty)",
@@ -361,6 +446,48 @@ class Browser:
             parts += ["", "--- New console / network / dialog events ---"]
             parts += [f"[{e['kind']}] {e['text']}" for e in new_events]
         return "\n".join(parts)
+
+    def _observe_frames(self, frames: list[Frame], start_id: int) -> list[str]:
+        """One text block per visible iframe, its elements numbered on from the page's.
+
+        The ids go in `_id_frame` so `_loc` knows where to act. A frame that fails to scan
+        (it navigated or closed mid-scan) is skipped: one bad frame must not lose the page.
+        """
+        blocks, next_id = [], start_id
+        for i, frame in enumerate(frames):
+            left = len(frames) - i
+            budget = max(FRAME_RESERVE, (MAX_ELEMENTS - next_id) // left)
+            try:
+                elements, text = self._scan_frame(frame, next_id, budget)
+            except PlaywrightError:
+                continue
+            for e in elements:
+                self._id_frame[e["id"]] = frame
+                if e["sensitive"]:
+                    self._sensitive.add(e["id"])
+            next_id += len(elements)
+            lines = ["", f"--- in iframe {self._frame_label(frame)} ---"]
+            lines.append(_fmt_elements(elements) or "(no interactive elements)")
+            if text:
+                lines.append(f"Frame text: {text}")
+            blocks += lines
+        return blocks
+
+    def _scan_frame(self, frame: Frame, start_id: int, budget: int) -> tuple[list[dict], str]:
+        elements = frame.evaluate(INDEX_JS, [start_id, budget])
+        text = frame.evaluate("() => document.body ? document.body.innerText : ''").strip()
+        if not elements and not text and frame not in self._waited_frames:
+            # A blank frame is usually a payment form still rendering (the page settled
+            # before the frame did). Give it a couple of seconds, once, then trust what we see.
+            self._waited_frames.add(frame)
+            for _ in range(2):
+                self.page.wait_for_timeout(1000)
+                elements = frame.evaluate(INDEX_JS, [start_id, budget])
+                text = frame.evaluate("() => document.body ? document.body.innerText : ''").strip()
+                if elements or text:
+                    break
+        text = " ".join(text.split())
+        return elements, text[:FRAME_TEXT_CHARS] + ("…" if len(text) > FRAME_TEXT_CHARS else "")
 
     def screenshot(self, filename: str) -> tuple[Path, str]:
         """Save a viewport screenshot and also return it base64-encoded for the model.

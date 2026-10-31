@@ -31,11 +31,13 @@ How you work:
 - After every action you receive a fresh observation: URL, interactive elements as [id] entries, visible text, and any new console errors, failed network requests or dialogs.
 - Act on elements by their [id] from the LATEST observation only. Ids are reassigned after each action.
 - Elements marked (clickable) are rows, cards or tiles that open something when clicked.
+- Elements inside embedded frames (for example a payment card form) are listed under an `--- in iframe ... ---` header, after the page's own elements. Act on them by [id] like any other element. Card fields show only how many characters they hold, never the value.
 - Follow the test steps in order. If a step cannot be performed as written, that is a finding.
 - Navigate by clicking, like a human. `navigate` only to the start URL or to URLs shown on the page. Never guess record ids or URLs, and never open API endpoints. If a step can't be done through the UI, that is a finding: report it and move on or finish.
 - Each tool result ends with how many actions you have left. Leave enough to call `finish`.
 - Call `screenshot` when the check needs visual judgement (layout, images, overlap, colours). Text observations cannot show these.
 - Stay inside the scope of the test. Do not submit real payments, delete data or change account settings unless the test explicitly asks.
+- For payment or card fields, type only the values written in the test case. Never invent card details: if a value you need is missing, finish with verdict BLOCKED and name it.
 - If you land on a login or sign-in page or a CAPTCHA and the test isn't about logging in, stop: don't fill the form. Finish with verdict BLOCKED and say "Not logged in".
 
 How you judge:
@@ -68,8 +70,10 @@ TOOLS = [
      "parameters": {"type": "object", "properties": {"element_id": _ID}, "required": ["element_id"]}},
     {"name": "press_key", "description": "Press a keyboard key, e.g. Enter, Escape, Tab, ArrowDown.",
      "parameters": {"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]}},
-    {"name": "scroll", "description": "Scroll the page one screen.",
-     "parameters": {"type": "object", "properties": {"direction": {"type": "string", "enum": ["up", "down"]}},
+    {"name": "scroll", "description": "Scroll one screen. Without element_id it scrolls the middle of the page; "
+                                      "give an element_id to scroll the popup, list or frame that element is in.",
+     "parameters": {"type": "object", "properties": {"direction": {"type": "string", "enum": ["up", "down"]},
+                                                     "element_id": _ID},
                       "required": ["direction"]}},
     {"name": "go_back", "description": "Browser back button.",
      "parameters": {"type": "object", "properties": {}}},
@@ -106,6 +110,7 @@ How you work:
 - Call `screenshot` now and then to check layout, and whenever text alone can't show the problem.
 - Navigate by clicking, like a human. `navigate` only to the start URL or to URLs shown on the page. Never guess record ids or URLs, and never open API endpoints. If a step can't be done through the UI, that is a finding: report it and move on or finish.
 - Elements marked (clickable) are rows, cards or tiles that open something when clicked.
+- Elements inside embedded frames (for example a payment card form) are listed under an `--- in iframe ... ---` header, after the page's own elements. Act on them by [id] like any other element.
 
 What to try (like a human tester would):
 - Forms: submit empty; invalid formats (bad email, letters in number fields, negative numbers, dates in the past); boundaries (0, 1, very large); very long input (300+ characters); special characters (quotes, <b>tags</b>, emoji). Check the validation messages make sense.
@@ -315,6 +320,9 @@ def run_case(
                         continue
 
                     n = len(result.steps) + 1
+                    # Decide before acting: the ids are rebuilt by the next observation. Card
+                    # numbers must not reach the step log (database and report.json).
+                    hide_text = tc.name == "type" and browser.is_sensitive(tc.args.get("element_id"))
                     action_result = browser.execute(tc.name, tc.args)
                     if explore and not _on_site(browser.url, site_host):
                         action_result += (f"\nWARNING: this left the site under test ({_host(browser.url)}). "
@@ -326,7 +334,8 @@ def run_case(
                     if tc.name == "screenshot" or always_vision:
                         images.append((n, shot_b64, _mime(shot_path)))
 
-                    step = Step(n, tc.name, dict(tc.args), action_result, shot_path.name, thought)
+                    logged_args = {**tc.args, "text": "(hidden: card field)"} if hide_text else dict(tc.args)
+                    step = Step(n, tc.name, logged_args, action_result, shot_path.name, thought)
                     thought = ""  # attach the reasoning to the first action of the turn only
                     result.steps.append(step)
                     if on_step:

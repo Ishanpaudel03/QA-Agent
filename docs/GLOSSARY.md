@@ -57,3 +57,7 @@
 | **EventSource** | The browser's built-in client for Server-Sent Events. It reconnects by itself and resumes from the last event id. | `RunCard.tsx` |
 | **Set** | A collection that holds each value at most once, with fast "is it in here?" checks. | `openIds` in `BugPanel.tsx`: which bugs are expanded |
 | **Accordion** | A list where opening one item closes the others. | The bug log used to behave this way; now several bugs can be open |
+| **iframe** | A web page embedded inside another page. Payment providers use one for the card fields so the shop's own code never touches card numbers. | `Browser._visible_child_frames()` in `browser.py` |
+| **Origin** | Scheme + host + port of a page. Two pages with different origins can't read each other's contents, which is why a page's own scripts can't see into a payment iframe. | The frame tests serve the card form from a second port |
+| **Frame** (Playwright) | The browser's handle on the page or on one iframe, each with its own document. We run our element scan once per frame. | `Browser._scan_frame()`, `Browser._id_frame` |
+| **Masking** | Replacing a sensitive value with a placeholder before it is shown or stored. Here: card fields show only their length, and typed text is hidden in the step log. | `INDEX_JS` (`looksLikeCard`), `run_case()` (`hide_text`) |
