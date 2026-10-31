@@ -55,3 +55,5 @@
 | **Dev-server proxy** | Vite forwards `/api/...` requests to the Python server, so during development both look like one site to the browser. | `proxy` in `vite.config.ts` |
 | **Production build** | The app compiled into plain HTML, CSS and JS files (`web/dist/`) that any web server can serve. | Served by FastAPI at `/` |
 | **EventSource** | The browser's built-in client for Server-Sent Events. It reconnects by itself and resumes from the last event id. | `RunCard.tsx` |
+| **Set** | A collection that holds each value at most once, with fast "is it in here?" checks. | `openIds` in `BugPanel.tsx`: which bugs are expanded |
+| **Accordion** | A list where opening one item closes the others. | The bug log used to behave this way; now several bugs can be open |

@@ -24,7 +24,8 @@ interface Props {
 export function BugPanel({ conversationId, bugs, onCleared, onOpenImage, onClose }: Props) {
   const [severity, setSeverity] = useState<Severity | "all">("all");
   const [showAuto, setShowAuto] = useState(false);
-  const [openId, setOpenId] = useState<number | null>(null);
+  // A set, not a single id, so several bugs can be open side by side to compare them.
+  const [openIds, setOpenIds] = useState<Set<number>>(new Set());
   const [clearing, setClearing] = useState(false);
 
   // Restore the saved width once, on first render.
@@ -56,6 +57,15 @@ export function BugPanel({ conversationId, bugs, onCleared, onOpenImage, onClose
     window.addEventListener("pointerup", stop);
   }
 
+  function toggleOpen(id: number) {
+    // Copy first: React only re-renders when it sees a new object, not an edited one.
+    setOpenIds((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  }
+
   const agentBugs = bugs.filter((b) => b.source === "agent");
   const autoCount = bugs.length - agentBugs.length;
   const pool = showAuto ? bugs : agentBugs;
@@ -68,7 +78,7 @@ export function BugPanel({ conversationId, bugs, onCleared, onOpenImage, onClose
     setClearing(true);
     try {
       await api.clearBugs(conversationId);
-      setOpenId(null);
+      setOpenIds(new Set());
       onCleared();
     } finally {
       setClearing(false);
@@ -128,10 +138,10 @@ export function BugPanel({ conversationId, bugs, onCleared, onOpenImage, onClose
           </li>
         )}
         {shown.map((b) => {
-          const open = openId === b.id;
+          const open = openIds.has(b.id);
           return (
             <li key={b.id} className={`bug sev-${b.severity}`}>
-              <button className="bug-row" onClick={() => setOpenId(open ? null : b.id)} aria-expanded={open}>
+              <button className="bug-row" onClick={() => toggleOpen(b.id)} aria-expanded={open}>
                 <span className="sev">{b.severity}</span>
                 <span className="bug-title">{b.title}</span>
                 <span className="bug-run">#{b.run_id}</span>
