@@ -63,3 +63,5 @@
 | **Masking** | Replacing a sensitive value with a placeholder before it is shown or stored. Here: card fields show only their length, and typed text is hidden in the step log. | `INDEX_JS` (`looksLikeCard`), `run_case()` (`hide_text`) |
 | **Actionability** | The checks Playwright waits for before it clicks or types: the element is visible, enabled, stable (not moving) and not covered by something else. | `Browser._execute()`; reasons are read by `_failure_hint()` |
 | **Call log** | The step-by-step notes Playwright attaches to a timeout error. The reason an action failed is in there, not in the error's first line. | `_failure_hint()` in `browser.py` |
+| **Checkpoint** | A safe place in the agent loop (between steps) where a run may stop or hold. Pause and Cancel only act there. | `run_case()` in `agent.py`, top of the step loop |
+| **Condition variable** | A way for one thread to sleep until another thread signals it, without busy-waiting. A paused run sleeps on one until Play or Cancel wakes it. | `RunManager._hold_if_paused()` in `jobs.py` |

@@ -229,6 +229,7 @@ def run_case(
     session: Path | None = None,
     on_bug: Callable[[dict], None] | None = None,
     should_stop: Callable[[], bool] | None = None,      # the UI's Cancel button; checked between steps
+    hold: Callable[[], float] | None = None,            # the UI's Pause button: blocks while paused, returns seconds held
 ) -> CaseResult:
     """Run one scripted test case, or (explore=True) explore case.url freely and report bugs.
 
@@ -237,6 +238,7 @@ def run_case(
     """
     result = CaseResult(case=case, model=f"{client.provider}:{client.model}")
     started = time.time()
+    paused_s = 0.0  # time spent paused: not the agent's working time, so left out of the duration
     # Every model call costs money, so cap calls too, not only browser steps:
     # a model that keeps sending broken tool calls would otherwise loop forever.
     max_calls = max_steps + 10
@@ -261,9 +263,21 @@ def run_case(
             nudged = False
             calls = 0
             while len(result.steps) < max_steps and calls < max_calls and not finished:
+                # Pause sits before the cancel check, so Cancel still works on a paused run.
+                held = hold() if hold else 0.0
+                paused_s += held
                 if should_stop and should_stop():
                     result.summary = f"Cancelled by the user after {len(result.steps)} step(s)."
                     break
+                if held:
+                    # The user may have changed the page while we waited (closed a popup, logged in),
+                    # so the last observation the model saw can be stale. Show it the page as it is now.
+                    # Two text parts, like the first message, so _compact trims the old page later.
+                    messages.append({"role": "user", "content": [
+                        {"type": "text", "text": "The run was paused and then continued. The page may have "
+                                                 "changed while it was paused."},
+                        {"type": "text", "text": f"Current page:\n{browser.observe()}"},
+                    ]})
                 _compact(messages)
                 reply = client.chat(messages, tools)
                 calls += 1
@@ -365,5 +379,5 @@ def run_case(
         finally:
             result.events = list(browser.events)
 
-    result.duration_s = round(time.time() - started, 1)
+    result.duration_s = max(0.0, round(time.time() - started - paused_s, 1))
     return result

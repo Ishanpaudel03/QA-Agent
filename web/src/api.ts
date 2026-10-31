@@ -4,7 +4,8 @@
 
 export type Severity = "critical" | "major" | "minor" | "unrated";
 export type RunMode = "explore" | "run";
-export type RunStatus = "queued" | "running" | "done" | "error" | "cancelled";
+// "paused" is never stored: the server announces it live while a run is held between steps.
+export type RunStatus = "queued" | "running" | "paused" | "done" | "error" | "cancelled";
 export type Verdict = "PASS" | "FAIL" | "BLOCKED";
 
 export const SEVERITIES: Severity[] = ["critical", "major", "minor", "unrated"];
@@ -153,5 +154,7 @@ export const api = {
 
   run: (id: number) => request<RunDetail>("GET", `/api/runs/${id}`),
   cancel: (id: number) => request<{ cancelling: boolean }>("POST", `/api/runs/${id}/cancel`),
+  pause: (id: number) => request<{ pausing: boolean }>("POST", `/api/runs/${id}/pause`),
+  play: (id: number) => request<{ playing: boolean }>("POST", `/api/runs/${id}/play`),
   eventsUrl: (id: number) => `/api/runs/${id}/events`,
 };

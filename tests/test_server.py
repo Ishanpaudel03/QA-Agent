@@ -2,6 +2,7 @@
 
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -167,6 +168,107 @@ class RunManagerTest(Base):
         self.assertNotIn("bug 30", brief)
 
 
+def stepping_run_case(case, art, client, on_step=None, should_stop=None, hold=None, **kw):
+    """Three steps, calling hold() before each like the real loop. The test controls the timing.
+
+    After step 1 it waits for `go_on`, so a test can press Pause at a known moment, then release it.
+    """
+    art = Path(art)
+    art.mkdir(parents=True, exist_ok=True)
+    done = stepping_run_case.done
+    for n in range(1, 4):
+        stepping_run_case.held.append(hold())
+        if should_stop():
+            return CaseResult(case=case, model="fake", summary=f"Cancelled by the user after {len(done)} step(s).",
+                              steps=[Step(1, "click", {}, "", None)])
+        done.append(n)
+        on_step(Step(n, "click", {"element_id": n}, f"Clicked [{n}]", None, ""))
+        if n == 1:
+            stepping_run_case.first_step.set()
+            stepping_run_case.go_on.wait(5)
+    return CaseResult(case=case, model="fake", verdict="PASS", summary="ok", steps=[Step(1, "click", {}, "", None)])
+
+
+def reset_stepping():
+    stepping_run_case.done, stepping_run_case.held = [], []
+    stepping_run_case.first_step, stepping_run_case.go_on = threading.Event(), threading.Event()
+
+
+def wait_for(condition, seconds=5.0):
+    """Poll until `condition()` is true; the worker thread runs on its own clock."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if condition():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+class PauseTest(Base):
+    def setUp(self):
+        super().setUp()
+        reset_stepping()
+        self.runs.run_case_fn = stepping_run_case
+
+    def statuses(self, run_id):
+        return [e["data"]["status"] for e in self.runs._events[run_id] if e["type"] == "status"]
+
+    def start_and_pause(self):
+        run = self.runs.submit(self.chat["id"], "explore", "look around")
+        self.assertTrue(stepping_run_case.first_step.wait(5))
+        self.assertTrue(self.runs.pause(run["id"]))
+        self.assertFalse(self.runs.pause(run["id"]), "a second Pause click does nothing")
+        stepping_run_case.go_on.set()  # the agent moves on to its next checkpoint and holds there
+        self.assertTrue(wait_for(lambda: "paused" in self.statuses(run["id"])))
+        return run
+
+    def test_pause_holds_the_run_and_play_continues_it(self):
+        run = self.start_and_pause()
+        time.sleep(0.2)
+        self.assertEqual(stepping_run_case.done, [1], "no step runs while paused")
+        self.assertTrue(self.runs.play(run["id"]))
+        self.runs.wait_idle()
+        self.assertEqual(stepping_run_case.done, [1, 2, 3])
+        self.assertEqual(self.store.get_run(run["id"])["status"], "done")
+        self.assertEqual(self.statuses(run["id"]), ["running", "paused", "running"])
+        self.assertGreater(max(stepping_run_case.held), 0.1, "the agent is told how long it was held")
+
+    def test_cancel_works_on_a_paused_run(self):
+        run = self.start_and_pause()
+        self.assertTrue(self.runs.cancel(run["id"]))
+        self.runs.wait_idle()
+        self.assertEqual(stepping_run_case.done, [1])
+        self.assertEqual(self.store.get_run(run["id"])["status"], "cancelled")
+        self.assertEqual(self.statuses(run["id"]), ["running", "paused"],
+                         "a cancelled run goes straight to done, without flashing back to running")
+
+    def test_a_forgotten_pause_stops_the_run_so_it_cannot_block_the_queue(self):
+        self.runs.pause_limit_s = 0.3
+        run = self.runs.submit(self.chat["id"], "explore", "look around")
+        self.assertTrue(stepping_run_case.first_step.wait(5))
+        self.assertTrue(self.runs.pause(run["id"]))
+        stepping_run_case.go_on.set()
+        self.runs.wait_idle()
+        self.assertEqual(self.store.get_run(run["id"])["status"], "cancelled")
+        self.assertIn("Paused for", self.store.list_messages(self.chat["id"])[-2]["content"])
+
+    def test_only_a_running_run_can_be_paused_and_only_a_paused_run_can_play(self):
+        queued = self.store.create_run(self.chat["id"], "explore", "waiting", "fake:model")
+        self.assertFalse(self.runs.pause(queued["id"]), "queued runs have nothing to hold yet")
+        self.assertFalse(self.runs.play(queued["id"]))
+        self.assertFalse(self.runs.pause(9999))
+
+    def test_play_before_the_hold_takes_effect_cancels_the_pause_request(self):
+        run = self.runs.submit(self.chat["id"], "explore", "look around")
+        self.assertTrue(stepping_run_case.first_step.wait(5))
+        self.assertTrue(self.runs.pause(run["id"]))
+        self.assertTrue(self.runs.play(run["id"]))
+        stepping_run_case.go_on.set()
+        self.runs.wait_idle()
+        self.assertEqual(stepping_run_case.done, [1, 2, 3])
+        self.assertNotIn("paused", self.statuses(run["id"]))
+
+
 @unittest.skipIf(TestClient is None, "fastapi/httpx not installed")
 class ApiTest(Base):
     def setUp(self):
@@ -275,6 +377,26 @@ class ApiTest(Base):
                                        json={"text": ""}).status_code, 422)
         self.assertEqual(self.api.post(f"/api/conversations/{self.chat['id']}/messages",
                                        json={"text": "x", "mode": "delete"}).status_code, 422)
+
+    def test_pause_and_play_routes(self):
+        reset_stepping()
+        self.runs.run_case_fn = stepping_run_case
+        run = self.runs.submit(self.chat["id"], "explore", "look around")
+        self.assertTrue(stepping_run_case.first_step.wait(5))
+
+        self.assertEqual(self.api.post("/api/runs/999/pause").status_code, 404)
+        self.assertEqual(self.api.post("/api/runs/999/play").status_code, 404)
+        self.assertEqual(self.api.post(f"/api/runs/{run['id']}/play").status_code, 409, "not paused yet")
+
+        self.assertEqual(self.api.post(f"/api/runs/{run['id']}/pause").status_code, 200)
+        self.assertEqual(self.api.post(f"/api/runs/{run['id']}/pause").status_code, 409)
+        self.assertIs(self.api.get(f"/api/runs/{run['id']}").json()["run"]["paused"], True)
+        stepping_run_case.go_on.set()
+
+        self.assertEqual(self.api.post(f"/api/runs/{run['id']}/play").status_code, 200)
+        self.runs.wait_idle()
+        self.assertIs(self.api.get(f"/api/runs/{run['id']}").json()["run"]["paused"], False)
+        self.assertEqual(self.api.post(f"/api/runs/{run['id']}/pause").status_code, 409, "finished runs can't pause")
 
     def test_csv_cells_cannot_become_formulas(self):
         self.assertEqual(_csv_safe("=HYPERLINK(\"http://x\")"), "'=HYPERLINK(\"http://x\")")

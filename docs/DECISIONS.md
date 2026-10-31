@@ -4,6 +4,30 @@ Newest entries at the top.
 
 ---
 
+## [2026-10-31] Pause / Play for a live run
+
+**What we built:** A Pause button on a running run and a Play button once it is held. Pause takes effect after the current step (same as Cancel), the run then waits with its browser still open, and Play continues it. A paused run that is forgotten is stopped after 30 minutes. Cancel still works while paused.
+
+**Why:** Stopping a run (as with run #36) throws it away: the browser closes and nothing can continue. Pause keeps everything alive, so a tester can stop the spending, think, or (with Show browser on) fix something by hand, such as closing a popup or logging in, and then let the agent carry on.
+
+**How it works:** The agent loop calls `hold()` before every step. `RunManager._hold_if_paused()` blocks there on the same condition variable the live event feed uses, and wakes on Play, Cancel or the time limit. The UI learns the state from the existing event stream (`status: paused` / `running`), so a page refresh while paused shows the right buttons. After Play the model is sent a *fresh* observation of the page, because the last one it saw may be stale. Time spent paused is not counted in the run's duration. No model calls are made while paused, so it costs nothing.
+
+**Alternatives considered:**
+- Store `paused` as a run status in the database: SQLite cannot change a CHECK constraint in place, so it needs a table rebuild, and a pause is meaningless after a server restart anyway. Like Cancel, it lives in memory.
+- Pause instantly, mid-model-call: a request already sent to the provider cannot be recalled, so the in-flight step finishes first.
+- No time limit: a forgotten pause would hold the only worker and a browser forever.
+- Resume a stopped run from a new browser (summarising the old steps): useful and still planned, but it is approximate, because the page state is lost. Pause is exact.
+
+**Trade-offs / limitations:** Pause is not instant. One worker means a paused run blocks every queued run behind it. The site's login can expire while paused. A hidden (headless) run has no window to touch, so Pause only holds it. A server restart ends a paused run, like any other. A paused run still occupies a browser.
+
+**Key terms:** *Condition variable*: a way for one thread to sleep until another thread signals it. *Server-Sent Events (SSE)*: the one-way live feed from server to page. *Checkpoint*: a safe place in the loop (between steps) where the run may stop or hold.
+
+**Files touched:** `qa_agent/agent.py`, `qa_agent/jobs.py`, `qa_agent/server.py`, `web/src/api.ts`, `web/src/components/RunCard.tsx`, `web/src/styles.css`, `tests/test_agent.py`, `tests/test_server.py`, `tests/test_pause_flow.py`, `README.md`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`
+
+**Interview line:** "Pause is a checkpoint in the agent loop that blocks on a condition variable, so a run can be held with its browser alive and resumed with a fresh view of the page, without touching the database."
+
+---
+
 ## [2026-10-31] Action errors now say WHY they failed (disabled, covered, hidden)
 
 **What we built:** When a click or type times out, the error the agent receives now includes the real reason from Playwright's call log, for example "it is disabled ... a required field before it is still empty or invalid" or "something is covering it: `<div class="modal-backdrop">`". The old "the element may no longer exist; ids change" hint now appears only when the element was never found. Both prompts also tell the model to read an error's reason and never repeat the same failing action more than twice.

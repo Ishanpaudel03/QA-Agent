@@ -242,7 +242,7 @@ def create_app(store: Store, media: LocalMedia, runs: RunManager, sessions_dir: 
     @app.get("/api/runs/{run_id}")
     def get_run(run_id: int):
         run = _get("Run", store.get_run(run_id))
-        return {"run": run,
+        return {"run": {**run, "paused": runs.is_paused(run_id)},
                 "steps": [public_step(s, media) for s in store.list_steps(run_id)],
                 "bugs": [public_bug(b, media) for b in store.list_bugs(run_id=run_id)]}
 
@@ -252,6 +252,20 @@ def create_app(store: Store, media: LocalMedia, runs: RunManager, sessions_dir: 
         if not runs.cancel(run_id):
             raise HTTPException(409, "This run has already finished")
         return {"cancelling": True, "note": "Stops after the current step."}
+
+    @app.post("/api/runs/{run_id}/pause")
+    def pause_run(run_id: int):
+        _get("Run", store.get_run(run_id))
+        if not runs.pause(run_id):
+            raise HTTPException(409, "Only a running run can be paused")
+        return {"pausing": True, "note": "Holds after the current step."}
+
+    @app.post("/api/runs/{run_id}/play")
+    def play_run(run_id: int):
+        _get("Run", store.get_run(run_id))
+        if not runs.play(run_id):
+            raise HTTPException(409, "This run is not paused")
+        return {"playing": True}
 
     @app.get("/api/runs/{run_id}/events")
     def run_events(run_id: int, request: Request):

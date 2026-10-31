@@ -8,7 +8,7 @@ interface Props {
   onFinished: () => void; // the run ended: reload the chat to show the agent's reply
 }
 
-const LIVE: RunStatus[] = ["queued", "running"];
+const LIVE: RunStatus[] = ["queued", "running", "paused"];
 
 /** One run inside the chat: its status, and its steps streaming in while it runs. */
 export function RunCard({ run, onOpenImage, onActivity, onFinished }: Props) {
@@ -17,6 +17,7 @@ export function RunCard({ run, onOpenImage, onActivity, onFinished }: Props) {
   const [open, setOpen] = useState(LIVE.includes(run.status));
   const [loaded, setLoaded] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [pausing, setPausing] = useState(false); // Pause clicked; the run holds after its current step
   const live = LIVE.includes(status);
 
   // A live run: listen to the server's event feed. EventSource reconnects by itself
@@ -24,7 +25,11 @@ export function RunCard({ run, onOpenImage, onActivity, onFinished }: Props) {
   useEffect(() => {
     if (!LIVE.includes(run.status)) return;
     const source = new EventSource(api.eventsUrl(run.id));
-    source.addEventListener("status", (e) => setStatus(JSON.parse((e as MessageEvent).data).status));
+    source.addEventListener("status", (e) => {
+      const next = JSON.parse((e as MessageEvent).data).status as RunStatus;
+      setStatus(next);
+      if (next !== "running") setPausing(false); // paused (the wait is over) or ended
+    });
     source.addEventListener("step", (e) => {
       const step = JSON.parse((e as MessageEvent).data) as Step;
       setSteps((prev) => (prev.some((s) => s.id === step.id) ? prev : [...prev, step]));
@@ -61,6 +66,21 @@ export function RunCard({ run, onOpenImage, onActivity, onFinished }: Props) {
     }
   }
 
+  async function pause() {
+    setPausing(true);
+    try {
+      await api.pause(run.id);
+    } catch {
+      setPausing(false); // e.g. the run finished a moment ago
+    }
+  }
+
+  async function play() {
+    try {
+      await api.play(run.id); // the server announces "running" again over the event stream
+    } catch { /* not paused any more: the next status event corrects the card */ }
+  }
+
   const finishedRun = !live ? run : null;
   return (
     <section className={`run run-${status}`} aria-label={`Run ${run.id}`}>
@@ -77,9 +97,20 @@ export function RunCard({ run, onOpenImage, onActivity, onFinished }: Props) {
           </span>
         </button>
         {live && (
-          <button className="btn small ghost" onClick={cancel} disabled={cancelling}>
-            {cancelling ? "Stopping after this step…" : "Cancel"}
-          </button>
+          <div className="run-controls">
+            {status === "running" && (
+              <button className="btn small ghost" onClick={pause} disabled={pausing || cancelling}
+                title="Hold the run after its current step. No model calls are made while it is paused.">
+                {pausing ? "Pausing after this step…" : "⏸ Pause"}
+              </button>
+            )}
+            {status === "paused" && (
+              <button className="btn small primary" onClick={play}>▶ Play</button>
+            )}
+            <button className="btn small ghost" onClick={cancel} disabled={cancelling}>
+              {cancelling ? "Stopping after this step…" : "Cancel"}
+            </button>
+          </div>
         )}
       </header>
 
@@ -102,7 +133,15 @@ export function RunCard({ run, onOpenImage, onActivity, onFinished }: Props) {
               )}
             </li>
           ))}
-          {live && (
+          {live && status === "paused" && (
+            <li className="step paused-note">
+              Paused. {run.headed
+                ? "The browser window is still open: fix what you need there (close a popup, log in), then press Play."
+                : "This run is hidden, so there is no window to change; Pause just holds it."}
+              {" "}It stops by itself after 30 minutes.
+            </li>
+          )}
+          {live && status !== "paused" && (
             <li className="step pending">
               <span className="dot-pulse" aria-hidden />
               {status === "queued" ? "Waiting for the previous run to finish…" : "Working…"}
@@ -119,7 +158,7 @@ export function RunCard({ run, onOpenImage, onActivity, onFinished }: Props) {
 function StatusPill({ status, verdict }: { status: RunStatus; verdict: string | null }) {
   if (status === "done" && verdict) return <span className={`pill v-${verdict.toLowerCase()}`}>{verdict}</span>;
   const label: Record<RunStatus, string> = {
-    queued: "Queued", running: "Running", done: "Done", error: "Error", cancelled: "Cancelled",
+    queued: "Queued", running: "Running", paused: "Paused", done: "Done", error: "Error", cancelled: "Cancelled",
   };
   return <span className={`pill s-${status}`}>{label[status]}</span>;
 }

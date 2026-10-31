@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import queue
 import threading
+import time
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
@@ -29,6 +30,7 @@ from .store import Store, _now
 MAX_PREVIOUS_BUGS = 30      # bug titles passed to a follow-up run; bounds the prompt size
 KEEP_EVENT_LOGS = 50        # live event logs kept in memory; older runs are read from the store
 HEARTBEAT_S = 15            # an SSE comment this often keeps proxies from closing the connection
+PAUSE_LIMIT_S = 30 * 60     # a paused run holds the only worker and a browser; stop it if forgotten
 
 
 def public_step(step: dict, media: LocalMedia) -> dict:
@@ -82,6 +84,10 @@ class RunManager:
 
         self._queue: "queue.Queue[Optional[int]]" = queue.Queue()
         self._cancel: set[int] = set()
+        # Pause, like cancel, is runtime state: it only matters while the run is alive in this
+        # process, so it lives in memory and not in the database.
+        self._paused: set[int] = set()
+        self.pause_limit_s = PAUSE_LIMIT_S
         self._events: dict[int, list[dict]] = {}   # run id -> events so far, replayed to late subscribers
         self._cond = threading.Condition()          # wakes subscribers when an event is published
         self.active_run: Optional[int] = None
@@ -106,8 +112,32 @@ class RunManager:
         run = self.store.get_run(run_id)
         if not run or run["status"] not in ("queued", "running"):
             return False
-        self._cancel.add(run_id)  # the worker checks this between steps
+        with self._cond:
+            self._cancel.add(run_id)  # the worker checks this between steps
+            self._cond.notify_all()   # ...and a paused worker is asleep, so wake it
         return True
+
+    def pause(self, run_id: int) -> bool:
+        """Ask a running run to hold after its current step. False if it isn't running or is already paused."""
+        run = self.store.get_run(run_id)
+        if not run or run["status"] != "running" or run_id in self._paused:
+            return False
+        with self._cond:
+            self._paused.add(run_id)
+        return True
+
+    def play(self, run_id: int) -> bool:
+        """Let a paused run continue. False if it wasn't paused."""
+        with self._cond:
+            if run_id not in self._paused:
+                return False
+            self._paused.discard(run_id)
+            self._cond.notify_all()
+        return True
+
+    def is_paused(self, run_id: int) -> bool:
+        """True from the Pause click on: the run holds at its next step, or is already holding."""
+        return run_id in self._paused
 
     def pending(self) -> int:
         return self._queue.qsize()
@@ -167,7 +197,40 @@ class RunManager:
             finally:
                 self.active_run = None
                 self._cancel.discard(run_id)
+                self._paused.discard(run_id)
                 self._queue.task_done()
+
+    def _hold_if_paused(self, run_id: int) -> float:
+        """Called by the agent between steps. Blocks while the run is paused; returns seconds held.
+
+        Wakes on Play, on Cancel, or when the pause limit runs out. The limit cancels the run,
+        so a forgotten pause cannot block the queue forever.
+        """
+        if run_id not in self._paused:
+            return 0.0
+        started = time.time()
+        self._publish(run_id, "status", {"status": "paused"})
+        timed_out = False
+        with self._cond:
+            while run_id in self._paused and run_id not in self._cancel:
+                left = self.pause_limit_s - (time.time() - started)
+                if left <= 0:
+                    timed_out = True
+                    self._cancel.add(run_id)
+                    break
+                self._cond.wait(timeout=min(1.0, left))
+            self._paused.discard(run_id)
+        if timed_out:
+            run = self.store.get_run(run_id)
+            if run:
+                msg = self.store.add_message(
+                    run["conversation_id"], "agent",
+                    f"Paused for {self.pause_limit_s / 60:g} minutes, so this run was stopped to free the "
+                    "browser and the queue. You can start it again with a new message.", run_id=run_id)
+                self._publish(run_id, "message", msg)
+        if run_id not in self._cancel:  # a cancelled run goes straight to its `done` event
+            self._publish(run_id, "status", {"status": "running"})
+        return time.time() - started
 
     def _finish(self, run_id: int, status: str, message: str, **fields) -> None:
         run = self.store.update_run(run_id, status=status, finished_at=_now(), **fields)
@@ -217,7 +280,8 @@ class RunManager:
         result = self.run_case_fn(
             case, art, client, max_steps=run["max_steps"], headless=not run["headed"],
             on_step=on_step, explore=run["mode"] == "explore", session=session, on_bug=on_bug,
-            should_stop=lambda: run_id in self._cancel, browser_factory=self.browser_factory)
+            should_stop=lambda: run_id in self._cancel, hold=lambda: self._hold_if_paused(run_id),
+            browser_factory=self.browser_factory)
 
         if run["mode"] == "run":  # scripted runs report their bugs in `finish`, not as they go
             for bug in result.bugs:

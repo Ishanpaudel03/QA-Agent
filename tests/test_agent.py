@@ -6,6 +6,7 @@ and returns the next Reply, exactly like a real model would.
 
 import re
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -127,6 +128,30 @@ class AgentLoopTest(unittest.TestCase):
         r, _ = self.run_fake(clicks, should_stop=lambda: len(asked) >= 2)
         self.assertEqual(r.verdict, "BLOCKED")
         self.assertIn("Cancelled by the user after 2 step(s)", r.summary)
+
+    def test_after_a_pause_the_model_sees_the_page_as_it_is_now(self):
+        seconds = iter([0.0, 0.3, 0.0])  # held before the 2nd step only
+
+        def hold():
+            s = next(seconds)
+            time.sleep(s)
+            return s
+
+        r, client = self.run_fake([lambda m: call("click", {"element_id": 1}),
+                                   lambda m: call("click", {"element_id": 1}),
+                                   lambda m: call("finish", FINISH_PASS)], hold=hold)
+        self.assertEqual(r.verdict, "PASS")
+        note, page = client.seen[1][-1]["content"]  # what the model saw right after the pause
+        self.assertIn("paused and then continued", note["text"])
+        self.assertIn('[1] button "Go"', page["text"])  # a fresh observation, not the stale one
+        self.assertNotIn("paused", str(client.seen[0]))  # nothing was added without a pause
+        self.assertLess(r.duration_s, 0.3, "the 0.3s spent paused is not counted as working time")
+
+    def test_cancel_still_works_while_the_run_is_held(self):
+        asked = []
+        r, _ = self.run_fake([lambda m: call("click", {"element_id": 1})] * 3,
+                             hold=lambda: asked.append(1) or 0.0, should_stop=lambda: len(asked) >= 2)
+        self.assertIn("Cancelled by the user after 1 step(s)", r.summary)
 
     def test_records_model_and_tokens(self):
         r, _ = self.run_fake([lambda m: call("click", {"element_id": 1}), lambda m: call("finish", FINISH_PASS)])

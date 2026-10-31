@@ -213,6 +213,7 @@ python -m unittest discover -s tests -v
 - **Cost & speed** — each step is one model call, and on JavaScript-heavy sites each action waits for the page to settle, so a staging run is minutes, not seconds.
 - **Not covered** — iframes (including CAPTCHAs), shadow DOM, file uploads, drag-and-drop, native mobile apps.
 - **One run at a time** in the web UI; others queue. Cancel takes effect after the current step.
+- **Pause / Play** holds a live run between steps (the browser stays open; a paused run blocks the queue and stops by itself after 30 minutes). A stopped run cannot be resumed yet.
 - **Model quality varies** — cheaper models occasionally send malformed tool calls (handled and retried) or stop early.
 
 ---

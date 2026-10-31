@@ -140,6 +140,7 @@ code { font-family: var(--mono); font-size: 12.5px; }
 /* ---------- run card ---------- */
 .run { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
 .run-running, .run-queued { border-color: var(--accent); }
+.run-controls { display: flex; gap: 6px; flex-shrink: 0; }
 .run-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px 6px 4px; }
 .run-toggle { display: flex; align-items: center; gap: 8px; background: none; border: 0; cursor: pointer; padding: 4px 6px; min-width: 0; flex-wrap: wrap; text-align: left; }
 .chev { color: var(--muted); width: 10px; }
@@ -149,6 +150,7 @@ code { font-family: var(--mono); font-size: 12.5px; }
 .pill { font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; letter-spacing: .03em; }
 .v-pass { color: var(--pass); } .v-fail { color: var(--fail); } .v-blocked { color: var(--warn); }
 .s-running, .s-queued { color: var(--accent); } .s-error { color: var(--fail); } .s-cancelled, .s-done { color: var(--muted); }
+.s-paused { color: var(--warn); }
 .run-error { color: var(--fail); margin: 0; padding: 0 14px 10px; font-size: 12.5px; }
 
 .steps { list-style: none; margin: 0; padding: 0 10px 10px; display: grid; gap: 4px; }
@@ -167,6 +169,7 @@ code { font-family: var(--mono); font-size: 12.5px; }
 .thumb { border: 1px solid var(--line); border-radius: 4px; padding: 0; background: none; cursor: zoom-in; width: 96px; height: 60px; overflow: hidden; }
 .thumb img { width: 100%; height: 100%; object-fit: cover; object-position: top left; display: block; }
 .step.pending { display: flex; gap: 10px; align-items: center; color: var(--accent); font-size: 13px; }
+.step.paused-note { display: block; color: var(--warn); font-size: 13px; }
 .step.empty { display: block; color: var(--muted); }
 .dot-pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s ease-in-out infinite; margin-left: 10px; }
 @keyframes pulse { 50% { opacity: .25; } }
