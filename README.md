@@ -227,3 +227,6 @@ python -m unittest discover -s tests -v
 - Retry-on-fail to flag flaky verdicts; cost-per-run in dollars.
 - Parallel runs in Docker; a GitHub Actions workflow on pull requests.
 - Export a stable run as a deterministic Playwright script.
+- **Expose the agent as an MCP server** (Model Context Protocol: a standard way to hand tools to an AI host such as Claude Code or Claude Desktop). Idea: a start-run / get-run / list-bugs tool set that reuses `RunManager` and the SQLite history. Open decisions: the official `mcp` SDK vs a hand-written stdio server (a new dependency, so ask first), and start-and-poll vs one blocking call (runs take minutes and clients time out).
+- **Claude support:** works today through OpenRouter (set `QA_AGENT_MODEL`). A native Anthropic adapter in `llm.py` only makes sense if customers should bring Anthropic keys.
+- **Bring-your-own-key in the UI** vs a hosted key with prepaid credits. Depends on user accounts and on how keys are stored; token counts already exist on every model reply (`input_tokens` / `output_tokens`).
