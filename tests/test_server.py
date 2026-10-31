@@ -24,6 +24,7 @@ def fake_run_case(case, art, client, on_step=None, on_bug=None, should_stop=None
     art.mkdir(parents=True, exist_ok=True)
     fake_run_case.briefs.append(case.body)
     fake_run_case.headless.append(kw.get("headless"))
+    fake_run_case.max_steps.append(kw.get("max_steps"))
     (art / "step_01.jpg").write_bytes(b"\xff\xd8jpeg")
     on_step(Step(1, "click", {"element_id": 4}, "Clicked [4]", "step_01.jpg", "open the invoice"))
     gate = fake_run_case.gate
@@ -45,6 +46,7 @@ def fake_run_case(case, art, client, on_step=None, on_bug=None, should_stop=None
 
 fake_run_case.briefs = []
 fake_run_case.headless = []
+fake_run_case.max_steps = []
 fake_run_case.gate = None
 fake_run_case.verdict = "FAIL"
 
@@ -58,6 +60,7 @@ class Base(unittest.TestCase):
         self.runs = RunManager(self.store, self.media, make_client=lambda: object(), model_label="fake:model",
                                run_case_fn=fake_run_case)
         fake_run_case.briefs, fake_run_case.headless, fake_run_case.gate = [], [], None
+        fake_run_case.max_steps = []
         fake_run_case.verdict = "FAIL"
         self.target = self.store.create_target("Staging", "https://staging.example.com", rules="Test cards only")
         self.chat = self.store.create_conversation(self.target["id"], "New chat")
@@ -144,6 +147,12 @@ class RunManagerTest(Base):
         self.runs.wait_idle()
         self.assertEqual(fake_run_case.headless, [False, True])  # default: the server's --headed, off here
 
+    def test_each_run_uses_its_own_step_budget_or_the_default(self):
+        self.runs.submit(self.chat["id"], "explore", "quick look", max_steps=15)
+        self.runs.submit(self.chat["id"], "explore", "default depth")  # no budget: the server default (40)
+        self.runs.wait_idle()
+        self.assertEqual(fake_run_case.max_steps, [15, 40])
+
     def test_blocked_without_a_saved_login_says_how_to_log_in(self):
         fake_run_case.verdict = "BLOCKED"
         self.runs.submit(self.chat["id"], "explore", "test warehouses")
@@ -220,6 +229,16 @@ class ApiTest(Base):
         r = self.api.post(f"/api/conversations/{self.chat['id']}/messages",
                           json={"text": "x", "show_browser": True}).json()
         self.assertEqual(r["run"]["headed"], 1)
+
+    def test_max_steps_is_saved_on_the_run_and_capped(self):
+        r = self.api.post(f"/api/conversations/{self.chat['id']}/messages",
+                          json={"text": "x", "max_steps": 80})
+        self.assertEqual(r.json()["run"]["max_steps"], 80)
+        # Blank uses the server default; an absurd budget is rejected before it can spend.
+        d = self.api.post(f"/api/conversations/{self.chat['id']}/messages", json={"text": "x"})
+        self.assertEqual(d.json()["run"]["max_steps"], 40)
+        self.assertEqual(self.api.post(f"/api/conversations/{self.chat['id']}/messages",
+                                       json={"text": "x", "max_steps": 100000}).status_code, 422)
 
     def test_test_case_heading_becomes_a_clean_title(self):
         self.api.post(f"/api/conversations/{self.chat['id']}/messages",

@@ -4,6 +4,33 @@ Newest entries at the top.
 
 ---
 
+## [2026-10-31] Per-run step budget from the UI ("Max steps")
+
+**What we built:** A "Max steps" number box in the composer, next to "Show browser". Blank uses the server's default (40); a number sets the budget for that one run. Each run now carries its own budget.
+
+**Why:** The step budget was a global, set only by the CLI `--max-steps` flag, so changing it meant restarting the server and it applied to every run. In practice depth is per-task: a quick look wants ~20, a deep pass wants ~80.
+
+**How it works:** The budget follows the exact pattern already used for "Show browser": the UI sends an optional `max_steps`; the run row stores it (new column, migration 3); and the worker reads `run["max_steps"]` instead of the manager's global default. Because runs queue and execute later, the value has to live on the row, not in memory.
+
+**Guardrails:** The number from the browser is a *spend suggestion*, not a command — each step is one paid model call. The API clamps it to **1–200** (`Field(ge=1, le=200)`); a request outside that is rejected (HTTP 422) before any model call happens. The database has a wider sanity CHECK (1–1000) as a floor/ceiling only.
+
+**Alternatives considered:**
+- Keep it CLI-only: forces a server restart and can't vary per run.
+- Trust the client's number directly: lets the browser start a huge, expensive run — rejected; the server is the gate.
+- Preset buttons (Quick/Normal/Deep): nicer, but a plain number box is the smallest thing that does what was asked. Left for V2.
+
+**Trade-offs / limitations:** A bigger budget raises the *ceiling*, it doesn't force more work — the agent still calls `finish` when it judges it's done, so "100" won't make a 20-step job run 100 steps. The number is remembered per browser (localStorage), not per chat.
+
+**Key terms:**
+- *Step budget / `max_steps`:* the most observe→act steps a run may take. `max_calls = max_steps + 10` inside the loop scales with it automatically.
+- *Migration:* a numbered, append-only schema change; SQLite upgrades an old database file on open (here, adding the `max_steps` column).
+
+**Files touched:** `qa_agent/store.py` (migration 3, `create_run`), `qa_agent/jobs.py` (`submit`, worker), `qa_agent/server.py` (`MessageIn`, route), `web/src/api.ts`, `web/src/components/ChatView.tsx`, `web/src/styles.css`, `tests/test_server.py`
+
+**Interview line:** "Run depth is a per-run number in the UI, but the server clamps it to a safe range before anything runs — the browser suggests the budget, the server decides, because every step is a paid model call."
+
+---
+
 ## [2026-10-29] Dropped the `trivial` severity level
 
 **What we built:** Removed `trivial` from the bug severity scale. The agent can now rate a bug `critical`, `major`, or `minor`. Kept `unrated` — it is not a rating the agent chooses but the default bucket for auto-detected console/network errors and for any bug saved without a severity.

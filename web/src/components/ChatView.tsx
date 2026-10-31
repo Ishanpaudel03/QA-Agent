@@ -172,6 +172,7 @@ function LoginBar({ targetId, onLoggedIn }: { targetId: number; onLoggedIn: () =
 }
 
 const SHOW_BROWSER_KEY = "qa-agent.showBrowser";
+const MAX_STEPS_KEY = "qa-agent.maxSteps";
 
 function readShowBrowser(): boolean {
   try {
@@ -181,9 +182,18 @@ function readShowBrowser(): boolean {
   }
 }
 
+function readMaxSteps(): string {
+  try {
+    return localStorage.getItem(MAX_STEPS_KEY) ?? ""; // blank = use the server's default (40)
+  } catch {
+    return "";
+  }
+}
+
 function Composer({ conversationId, apiKeySet, onSent }: { conversationId: number; apiKeySet: boolean; onSent: () => void }) {
   const [mode, setMode] = useState<RunMode>("explore");
   const [showBrowser, setShowBrowser] = useState(readShowBrowser);
+  const [maxSteps, setMaxSteps] = useState(readMaxSteps);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
@@ -193,7 +203,8 @@ function Composer({ conversationId, apiKeySet, onSent }: { conversationId: numbe
     setSending(true);
     setError("");
     try {
-      await api.send(conversationId, text, mode, showBrowser);
+      const steps = maxSteps.trim() === "" ? undefined : Number(maxSteps);
+      await api.send(conversationId, text, mode, showBrowser, steps);
       setText("");
       onSent();
     } catch (e) {
@@ -236,6 +247,21 @@ function Composer({ conversationId, apiKeySet, onSent }: { conversationId: numbe
             }}
           />
           Show browser
+        </label>
+        <label className="steps-field" title="How many steps the agent may take. Each step is one model call, so more steps cost more time and tokens. Leave blank for the default (40).">
+          Max steps
+          <input
+            id="max-steps"
+            type="number"
+            min={1}
+            max={200}
+            placeholder="40"
+            value={maxSteps}
+            onChange={(e) => {
+              setMaxSteps(e.target.value);
+              try { localStorage.setItem(MAX_STEPS_KEY, e.target.value); } catch { /* private mode */ }
+            }}
+          />
         </label>
         {mode === "run" && !text && (
           <button type="button" className="btn small ghost" onClick={() => setText(TEST_CASE_TEMPLATE)}>Insert template</button>

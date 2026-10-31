@@ -90,9 +90,11 @@ class RunManager:
 
     # ---------- used by the API ----------
 
-    def submit(self, conversation_id: int, mode: str, text: str, headed: Optional[bool] = None) -> dict:
+    def submit(self, conversation_id: int, mode: str, text: str, headed: Optional[bool] = None,
+               max_steps: Optional[int] = None) -> dict:
         run = self.store.create_run(conversation_id, mode, text, self.model_label,
-                                    headed=self.headed_default if headed is None else headed)
+                                    headed=self.headed_default if headed is None else headed,
+                                    max_steps=self.max_steps if max_steps is None else max_steps)
         with self._cond:
             self._events[run["id"]] = []
             for old in list(self._events)[:-KEEP_EVENT_LOGS]:
@@ -213,7 +215,7 @@ class RunManager:
             self._publish(run_id, "bug", public_bug(saved, self.media))
 
         result = self.run_case_fn(
-            case, art, client, max_steps=self.max_steps, headless=not run["headed"],
+            case, art, client, max_steps=run["max_steps"], headless=not run["headed"],
             on_step=on_step, explore=run["mode"] == "explore", session=session, on_bug=on_bug,
             should_stop=lambda: run_id in self._cancel, browser_factory=self.browser_factory)
 

@@ -79,6 +79,9 @@ class MessageIn(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
     mode: Literal["explore", "run"] = "explore"   # explore: find bugs; run: the text is a test case
     show_browser: Optional[bool] = None            # None: the server's default (--headed)
+    # None: the server's default budget. Clamped here so the browser can't ask for a huge,
+    # expensive run — each step is one paid model call.
+    max_steps: Optional[int] = Field(default=None, ge=1, le=200)
 
 
 class LoginIn(BaseModel):
@@ -204,7 +207,8 @@ def create_app(store: Store, media: LocalMedia, runs: RunManager, sessions_dir: 
             # The first line becomes the title; a test case starts with a Markdown "# Title".
             title = body.text.strip().splitlines()[0].lstrip("# ").strip() or "Untitled chat"
             store.rename_conversation(conversation_id, title[:60])
-        run = runs.submit(conversation_id, body.mode, body.text, headed=body.show_browser)
+        run = runs.submit(conversation_id, body.mode, body.text, headed=body.show_browser,
+                          max_steps=body.max_steps)
         message = store.add_message(conversation_id, "user", body.text, run_id=run["id"])
         return {"message": message, "run": run}
 

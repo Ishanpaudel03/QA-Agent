@@ -52,6 +52,7 @@ export interface Run {
   model: string;
   status: RunStatus;
   headed: number; // 1 = the browser window was visible
+  max_steps: number; // the step budget this run was given
   verdict: Verdict | null;
   summary: string;
   error: string | null;
@@ -143,8 +144,9 @@ export const api = {
   setConversationTarget: (id: number, target_id: number) =>
     request<Conversation>("PATCH", `/api/conversations/${id}`, { target_id }),
   deleteConversation: (id: number) => request<void>("DELETE", `/api/conversations/${id}`),
-  send: (id: number, text: string, mode: RunMode, show_browser: boolean) =>
-    request<{ message: Message; run: Run }>("POST", `/api/conversations/${id}/messages`, { text, mode, show_browser }),
+  send: (id: number, text: string, mode: RunMode, show_browser: boolean, max_steps?: number) =>
+    request<{ message: Message; run: Run }>("POST", `/api/conversations/${id}/messages`,
+      { text, mode, show_browser, ...(max_steps != null ? { max_steps } : {}) }),
   bugs: (id: number) => request<Bug[]>("GET", `/api/conversations/${id}/bugs`),
   clearBugs: (id: number) => request<void>("DELETE", `/api/conversations/${id}/bugs`),
   bugsCsvUrl: (id: number) => `/api/conversations/${id}/bugs.csv`,

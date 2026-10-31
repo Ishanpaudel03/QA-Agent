@@ -101,6 +101,11 @@ MIGRATIONS = [
     """
     ALTER TABLE runs ADD COLUMN headed INTEGER NOT NULL DEFAULT 0 CHECK (headed IN (0, 1));
     """,
+    # 3: each run remembers its step budget (the "Max steps" box in the UI; blank = the server default).
+    #    The wide CHECK is just a sanity floor/ceiling; the real user-facing cap is enforced in the API.
+    """
+    ALTER TABLE runs ADD COLUMN max_steps INTEGER NOT NULL DEFAULT 40 CHECK (max_steps BETWEEN 1 AND 1000);
+    """,
 ]
 
 # The only columns callers may change after creation.
@@ -230,9 +235,11 @@ class Store:
 
     # ---------- runs and steps ----------
 
-    def create_run(self, conversation_id: int, mode: str, goal: str, model: str, headed: bool = False) -> dict:
+    def create_run(self, conversation_id: int, mode: str, goal: str, model: str,
+                   headed: bool = False, max_steps: int = 40) -> dict:
         return self._insert("runs", {"conversation_id": conversation_id, "mode": mode, "goal": goal,
-                                     "model": model, "headed": int(headed), "created_at": _now()})
+                                     "model": model, "headed": int(headed), "max_steps": max_steps,
+                                     "created_at": _now()})
 
     def get_run(self, run_id: int) -> dict | None:
         return self._one("SELECT * FROM runs WHERE id = ?", (run_id,))
