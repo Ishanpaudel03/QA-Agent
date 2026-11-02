@@ -122,6 +122,11 @@ MIGRATIONS = [
     ALTER TABLE runs ADD COLUMN finish_ms  INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE runs ADD COLUMN closing_ms INTEGER NOT NULL DEFAULT 0;
     """,
+    # 6: the run this one repeats ("Run again"). NULL for an ordinary run. Deliberately not a foreign key:
+    #    the old run can disappear with its chat, and the number is still worth showing.
+    """
+    ALTER TABLE runs ADD COLUMN rerun_of INTEGER;
+    """,
 ]
 
 # The only columns callers may change after creation.
@@ -252,10 +257,10 @@ class Store:
     # ---------- runs and steps ----------
 
     def create_run(self, conversation_id: int, mode: str, goal: str, model: str,
-                   headed: bool = False, max_steps: int = 40) -> dict:
+                   headed: bool = False, max_steps: int = 40, rerun_of: int | None = None) -> dict:
         return self._insert("runs", {"conversation_id": conversation_id, "mode": mode, "goal": goal,
                                      "model": model, "headed": int(headed), "max_steps": max_steps,
-                                     "created_at": _now()})
+                                     "rerun_of": rerun_of, "created_at": _now()})
 
     def get_run(self, run_id: int) -> dict | None:
         return self._one("SELECT * FROM runs WHERE id = ?", (run_id,))

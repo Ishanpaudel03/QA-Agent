@@ -4,6 +4,29 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-02] Run again: repeat an earlier run's text as an exploration or as a test case
+
+**What we built:** Every finished run (done, error or cancelled) has a "↻ Run again" button. It opens a small form under the run with the mode (Explore or Test case, the original pre-marked), a Show browser tick and a Max steps box, both pre-filled from the original run. Start creates a new run of the same text in the same chat, with a message above it ("↻ Run #44 again as a test case") and a "↻ re-run of #44" note on its card.
+
+**Why:** A chat piles up runs, and repeating one (after a fix, or to compare) meant copying its text from the message above, pasting it into the box and choosing the mode again. This is the same job in one click, and it keeps the link between a run and its repeat.
+
+**How it works:** `POST /api/runs/{id}/rerun` in `server.py` copies the run's saved goal text, takes the mode from the request, and defaults the browser and step budget to the original's. It refuses a run that is still queued or running (409). It calls `RunManager.submit` directly, so the text is not sent through the case splitter again: a pasted list was already split when it was first sent. A new nullable column `runs.rerun_of` (migration 6) records which run it repeats. It is not a foreign key, because the old run can disappear with its chat.
+
+**Alternatives considered:**
+- A button that only fills the message box and waits for Send: simpler, and the tester could edit the text, but it needs a second action. Possible later as "Edit and run".
+- Re-sending the old text through the normal send route: it would run the splitter again, costing a model call for nothing.
+- Saving a full snapshot of the original request (site, rules, login): more faithful, but a tester expects the chat's current site after fixing something, and the form says which site that is.
+
+**Trade-offs / limitations:** It repeats the text, not the state of the app: orders and customers made by the first run still exist, so a re-run can behave differently. It starts from scratch; it does not continue a cancelled run where it stopped. An exploration's text re-run as a test case is usually BLOCKED, because it is a focus and not steps and expected results; the form says so. Each re-run is a full run (about 800k input tokens for a long case). Re-running a whole pasted list takes one click per case.
+
+**Key terms:** *Re-run*: a new run made from an old run's text. *Nullable column*: a database column that may be empty, here for runs that repeat nothing.
+
+**Files touched:** `qa_agent/server.py`, `qa_agent/store.py`, `qa_agent/jobs.py`, `web/src/api.ts`, `web/src/components/RunCard.tsx`, `web/src/components/ChatView.tsx`, `web/src/styles.css`, `tests/test_server.py`, `tests/test_store.py`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`
+
+**Interview line:** "Testers repeated runs by copy-pasting, so I added a one-click re-run that reuses the stored text, lets them pick explore or test-case mode, links the new run to the old one in the database, and skips the case splitter because the text was already split."
+
+---
+
 ## [2026-11-02] Only the running run holds a live connection, and cancelling a queued run is instant
 
 **What we built:** A run card now opens its live event stream only while its run is executing. While any run is queued, the chat page checks back every 3 seconds, which is how a queued card learns that it started or was cancelled. On the server, cancelling a queued run finishes it immediately instead of waiting for its turn in the queue.

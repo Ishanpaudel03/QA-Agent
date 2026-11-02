@@ -66,6 +66,21 @@ class StoreTest(unittest.TestCase):
         updated = store.update_run(1, startup_ms=15000, finish_ms=6000, closing_ms=12000)
         self.assertEqual((updated["startup_ms"], updated["finish_ms"], updated["closing_ms"]), (15000, 6000, 12000))
 
+    def test_runs_made_before_run_again_existed_have_no_original(self):
+        old = Path(self.tmp.name) / "before-rerun.db"
+        with sqlite3.connect(old) as db:  # a database from before migration 6
+            for script in MIGRATIONS[:5]:
+                db.executescript(script)
+            db.execute("PRAGMA user_version = 5")
+            db.execute("INSERT INTO targets (name, base_url, created_at) VALUES ('Old', 'https://x', 'now')")
+            db.execute("INSERT INTO conversations (target_id, title, created_at, updated_at) VALUES (1, 'c', 'now', 'now')")
+            db.execute("INSERT INTO runs (conversation_id, mode, goal, model, created_at) VALUES (1, 'explore', 'g', 'm', 'now')")
+        store = Store(old)
+        self.assertIsNone(store.get_run(1)["rerun_of"])
+        again = store.create_run(1, "run", "g", "m", rerun_of=1)
+        self.assertEqual(again["rerun_of"], 1)
+        self.assertIsNone(store.create_run(1, "run", "g", "m")["rerun_of"])  # an ordinary run stays NULL
+
     def test_step_timing_round_trips(self):
         run = self._run()
         self.store.add_step(run["id"], 1, "click", {"element_id": 4}, "Clicked [4]", model_ms=3200, act_ms=1900,

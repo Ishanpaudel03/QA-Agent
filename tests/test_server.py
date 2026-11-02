@@ -476,6 +476,67 @@ class ApiTest(Base):
         fake_run_case.gate.set()
         self.runs.wait_idle()
 
+    def send_explore(self, text="Test the invoices page", **extra):
+        r = self.api.post(f"/api/conversations/{self.chat['id']}/messages",
+                          json={"text": text, "mode": "explore", **extra}).json()
+        self.runs.wait_idle()
+        return r["run"]
+
+    def test_run_again_starts_a_linked_run_in_the_chosen_mode(self):
+        original = self.send_explore(max_steps=25, show_browser=True)
+        r = self.api.post(f"/api/runs/{original['id']}/rerun", json={"mode": "run"})
+        self.assertEqual(r.status_code, 201)
+        body = r.json()
+        new = body["run"]
+        # The same text and the original's settings, in the mode the tester picked, linked to the original.
+        self.assertEqual((new["goal"], new["mode"], new["max_steps"], new["headed"], new["rerun_of"]),
+                         ("Test the invoices page", "run", 25, 1, original["id"]))
+        self.assertEqual(new["conversation_id"], original["conversation_id"])
+        self.assertEqual((body["message"]["role"], body["message"]["run_id"]), ("user", new["id"]))
+        self.assertTrue(body["message"]["content"].startswith(f"↻ Run #{original['id']} again as a test case"))
+        self.assertIn("Test the invoices page", body["message"]["content"])
+        self.runs.wait_idle()
+        self.assertEqual(self.store.get_run(new["id"])["status"], "done")  # and it really ran
+        self.assertEqual(len(fake_run_case.briefs), 2)
+
+    def test_run_again_can_change_the_budget_and_the_browser(self):
+        original = self.send_explore(max_steps=25, show_browser=True)
+        new = self.api.post(f"/api/runs/{original['id']}/rerun",
+                            json={"mode": "explore", "max_steps": 60, "show_browser": False}).json()["run"]
+        self.assertEqual((new["mode"], new["max_steps"], new["headed"]), ("explore", 60, 0))
+        self.runs.wait_idle()
+
+    def test_run_again_is_refused_for_a_live_run_an_unknown_run_and_bad_input(self):
+        fake_run_case.gate = threading.Event()
+        live = self.runs.submit(self.chat["id"], "explore", "still going")
+        for _, ev in self.runs.follow(live["id"]):
+            if ev and ev["type"] == "step":
+                break
+        self.assertEqual(self.api.post(f"/api/runs/{live['id']}/rerun", json={"mode": "run"}).status_code, 409)
+        fake_run_case.gate.set()
+        self.runs.wait_idle()
+        self.assertEqual(self.api.post("/api/runs/9999/rerun", json={"mode": "run"}).status_code, 404)
+        for bad in ({"mode": "fast"}, {}, {"mode": "run", "max_steps": 0}, {"mode": "run", "max_steps": 201}):
+            with self.subTest(bad):
+                self.assertEqual(self.api.post(f"/api/runs/{live['id']}/rerun", json=bad).status_code, 422)
+
+    def test_run_again_works_for_a_cancelled_run_and_does_not_split_the_text_again(self):
+        model = SplitModel(TWO_CASES)
+        self.runs.make_client = lambda: model
+        fake_run_case.gate = threading.Event()
+        run = self.runs.submit(self.chat["id"], "run", PASTED)   # one case, however long its text
+        for _, ev in self.runs.follow(run["id"]):
+            if ev and ev["type"] == "step":
+                break
+        self.runs.cancel(run["id"])
+        fake_run_case.gate.set()
+        self.runs.wait_idle()
+        body = self.api.post(f"/api/runs/{run['id']}/rerun", json={"mode": "run"}).json()
+        self.assertEqual(body["run"]["goal"], PASTED)
+        self.assertEqual(model.calls, 0)  # a re-run never asks the model to split
+        self.runs.wait_idle()
+        self.assertEqual(len([r for r in self.store.list_runs(self.chat["id"])]), 2)
+
     def test_chat_flow_end_to_end(self):
         r = self.api.post(f"/api/conversations/{self.chat['id']}/messages",
                           json={"text": "Test the invoices page\nmore detail", "mode": "explore"})

@@ -126,6 +126,7 @@ export function ChatView(props: Props) {
               {run && (
                 <RunCard
                   run={run}
+                  environment={target.name}
                   onOpenImage={props.onOpenImage}
                   onActivity={() => {
                     const follow = nearBottom();

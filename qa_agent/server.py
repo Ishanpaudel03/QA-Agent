@@ -84,6 +84,12 @@ class MessageIn(BaseModel):
     max_steps: Optional[int] = Field(default=None, ge=1, le=200)
 
 
+class RerunIn(BaseModel):
+    mode: Literal["explore", "run"]          # the tester chooses: the same text as an exploration or as a test case
+    show_browser: Optional[bool] = None       # None: as the original run
+    max_steps: Optional[int] = Field(default=None, ge=1, le=200)   # None: as the original run
+
+
 class LoginIn(BaseModel):
     login_url: Optional[str] = Field(None, max_length=2000)
 
@@ -218,6 +224,25 @@ def create_app(store: Store, media: LocalMedia, runs: RunManager, sessions_dir: 
         runs_started = [run for run, _ in placed]
         # `message` and `run` are the first case, as when a send always made exactly one run.
         return {"message": messages[0], "run": runs_started[0], "messages": messages, "runs": runs_started}
+
+    @app.post("/api/runs/{run_id}/rerun", status_code=201)
+    def rerun(run_id: int, body: RerunIn):
+        """Run an earlier run's text again, in the mode the tester picks, in the same chat.
+
+        It repeats the text, not the page: whatever the first run created still exists. The text is already
+        one case (a pasted list was split when it was first sent), so it is not split again.
+        """
+        old = _get("Run", store.get_run(run_id))
+        if old["status"] in ("queued", "running"):
+            raise HTTPException(409, "This run hasn't finished yet")
+        run = runs.submit(old["conversation_id"], body.mode, old["goal"],
+                          headed=bool(old["headed"]) if body.show_browser is None else body.show_browser,
+                          max_steps=min(old["max_steps"], 200) if body.max_steps is None else body.max_steps,
+                          rerun_of=run_id)
+        kind = "a test case" if body.mode == "run" else "an exploration"
+        message = store.add_message(old["conversation_id"], "user",
+                                    f"↻ Run #{run_id} again as {kind}\n\n{old['goal']}", run_id=run["id"])
+        return {"message": message, "run": run}
 
     @app.get("/api/conversations/{conversation_id}/bugs")
     def conversation_bugs(conversation_id: int, severity: Optional[str] = None):

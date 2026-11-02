@@ -98,10 +98,11 @@ class RunManager:
     # ---------- used by the API ----------
 
     def submit(self, conversation_id: int, mode: str, text: str, headed: Optional[bool] = None,
-               max_steps: Optional[int] = None) -> dict:
+               max_steps: Optional[int] = None, rerun_of: Optional[int] = None) -> dict:
         run = self.store.create_run(conversation_id, mode, text, self.model_label,
                                     headed=self.headed_default if headed is None else headed,
-                                    max_steps=self.max_steps if max_steps is None else max_steps)
+                                    max_steps=self.max_steps if max_steps is None else max_steps,
+                                    rerun_of=rerun_of)
         with self._cond:
             self._events[run["id"]] = []
             for old in list(self._events)[:-KEEP_EVENT_LOGS]:

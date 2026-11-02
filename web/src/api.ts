@@ -63,6 +63,7 @@ export interface Run {
   startup_ms: number;
   finish_ms: number;
   closing_ms: number;
+  rerun_of: number | null; // the run this one repeats ("Run again"), if any
   created_at: string;
   finished_at: string | null;
 }
@@ -166,5 +167,8 @@ export const api = {
   cancel: (id: number) => request<{ cancelling: boolean }>("POST", `/api/runs/${id}/cancel`),
   pause: (id: number) => request<{ pausing: boolean }>("POST", `/api/runs/${id}/pause`),
   play: (id: number) => request<{ playing: boolean }>("POST", `/api/runs/${id}/play`),
+  // "Run again": the same text as a new run in this chat. Blank settings mean "as the original run".
+  rerun: (id: number, opts: { mode: RunMode; max_steps?: number; show_browser?: boolean }) =>
+    request<{ message: Message; run: Run }>("POST", `/api/runs/${id}/rerun`, opts),
   eventsUrl: (id: number) => `/api/runs/${id}/events`,
 };

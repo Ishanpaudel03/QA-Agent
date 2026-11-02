@@ -141,6 +141,10 @@ code { font-family: var(--mono); font-size: 12.5px; }
 .run { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
 .run-running, .run-queued { border-color: var(--accent); }
 .run-controls { display: flex; gap: 6px; flex-shrink: 0; }
+.rerun { display: grid; gap: 8px; padding: 8px 12px 10px; border-top: 1px solid var(--line); background: var(--surface); }
+.rerun-title { margin: 0; font-size: 13px; }
+.rerun-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.rerun-hint { margin: 0; font-size: 12.5px; color: var(--muted); max-width: 70ch; }
 .run-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px 6px 4px; }
 .run-toggle { display: flex; align-items: center; gap: 8px; background: none; border: 0; cursor: pointer; padding: 4px 6px; min-width: 0; flex-wrap: wrap; text-align: left; }
 .chev { color: var(--muted); width: 10px; }

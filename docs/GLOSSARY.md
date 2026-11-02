@@ -75,3 +75,4 @@
 | **Preamble (intro)** | Text before the first test case that applies to all of them ("run these on staging"). It is copied into every case when a list is split. | `split_cases()` in `splitter.py` |
 | **not_checked** | A list in the agent's `finish` of expected results it did not check. Anything in it rules out PASS. | `_trusted_verdict()` in `agent.py` |
 | **Connection limit (HTTP/1.1)** | A browser keeps at most 6 simultaneous connections to one host. Long-lived connections such as live event streams use them up, and every other request waits. | `RunCard.tsx` opens a stream only for the running run |
+| **Re-run (Run again)** | A new run made from an earlier run's saved text, in the mode the tester picks. It repeats the text, not the app's state, and is linked to the original by `rerun_of`. | `POST /api/runs/{id}/rerun` in `server.py`, `RunCard.tsx` |

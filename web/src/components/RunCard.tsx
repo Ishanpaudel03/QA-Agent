@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { api, type Run, type RunStatus, type Step } from "../api";
+import { api, type Run, type RunMode, type RunStatus, type Step } from "../api";
 
 interface Props {
   run: Run;
+  environment: string; // the chat's current site, named in the "Run again" chooser
   onOpenImage: (url: string) => void;
   onActivity: () => void; // a step or bug arrived: the chat may scroll and the bug log refresh
   onFinished: () => void; // the run ended: reload the chat to show the agent's reply
@@ -11,7 +12,7 @@ interface Props {
 const LIVE: RunStatus[] = ["queued", "running", "paused"];
 
 /** One run inside the chat: its status, and its steps streaming in while it runs. */
-export function RunCard({ run, onOpenImage, onActivity, onFinished }: Props) {
+export function RunCard({ run, environment, onOpenImage, onActivity, onFinished }: Props) {
   const [status, setStatus] = useState<RunStatus>(run.status);
   const [steps, setSteps] = useState<Step[]>([]);
   const [open, setOpen] = useState(LIVE.includes(run.status));
@@ -20,6 +21,14 @@ export function RunCard({ run, onOpenImage, onActivity, onFinished }: Props) {
   const [pausing, setPausing] = useState(false); // Pause clicked; the run holds after its current step
   const [retryNote, setRetryNote] = useState(""); // the model is slow or rate-limited and the server is retrying
   const live = LIVE.includes(status);
+  // "Run again": a small form under the header, opened from a finished run.
+  const [chooser, setChooser] = useState(false);
+  const [again, setAgain] = useState<RunMode>(run.mode);
+  const [againSteps, setAgainSteps] = useState(String(run.max_steps));
+  const [againBrowser, setAgainBrowser] = useState(run.headed === 1);
+  const [starting, setStarting] = useState(false);
+  const [againError, setAgainError] = useState("");
+
   // A card without a stream (queued, or after its run ended) learns of changes only from the chat
   // reload: a queued run that was cancelled or has started, a run that has finished.
   useEffect(() => {
@@ -83,6 +92,25 @@ export function RunCard({ run, onOpenImage, onActivity, onFinished }: Props) {
     }
   }
 
+  async function runAgain() {
+    const n = againSteps.trim() === "" ? undefined : Number(againSteps);
+    if (n !== undefined && (!Number.isInteger(n) || n < 1 || n > 200)) {
+      setAgainError("Max steps must be a whole number from 1 to 200.");
+      return;
+    }
+    setStarting(true);
+    setAgainError("");
+    try {
+      await api.rerun(run.id, { mode: again, max_steps: n, show_browser: againBrowser });
+      setChooser(false);
+      onFinished(); // reload the chat: the new message and run appear at the bottom
+    } catch (e) {
+      setAgainError((e as Error).message);
+    } finally {
+      setStarting(false);
+    }
+  }
+
   async function pause() {
     setPausing(true);
     try {
@@ -117,8 +145,17 @@ export function RunCard({ run, onOpenImage, onActivity, onFinished }: Props) {
             )}
             {finishedRun && finishedRun.input_tokens > 0 &&
               ` · ${(finishedRun.input_tokens + finishedRun.output_tokens).toLocaleString()} tokens`}
+            {run.rerun_of != null && ` · ↻ re-run of #${run.rerun_of}`}
           </span>
         </button>
+        {!live && (
+          <div className="run-controls">
+            <button className="btn small ghost" onClick={() => setChooser(!chooser)} aria-expanded={chooser}
+              title="Run this text again, as an exploration or as a test case">
+              ↻ Run again
+            </button>
+          </div>
+        )}
         {live && (
           <div className="run-controls">
             {status === "running" && (
@@ -136,6 +173,42 @@ export function RunCard({ run, onOpenImage, onActivity, onFinished }: Props) {
           </div>
         )}
       </header>
+
+      {chooser && !live && (
+        <form className="rerun" onSubmit={(e) => { e.preventDefault(); runAgain(); }}>
+          <p className="rerun-title">Run #{run.id} again on <b>{environment}</b></p>
+          <div className="rerun-row">
+            <div className="segmented" role="radiogroup" aria-label="Run again as">
+              {(["explore", "run"] as const).map((m) => (
+                <button key={m} type="button" role="radio" aria-checked={again === m}
+                  className={again === m ? "on" : ""} onClick={() => setAgain(m)}>
+                  {m === "explore" ? "Explore" : "Test case"}
+                </button>
+              ))}
+            </div>
+            <label className="switch" title="Open a visible Chrome window for this run, so you can watch the agent">
+              <input type="checkbox" checked={againBrowser} onChange={(e) => setAgainBrowser(e.target.checked)} />
+              Show browser
+            </label>
+            <label className="steps-field" title="How many steps the agent may take. Each step is one model call.">
+              Max steps
+              <input type="number" min={1} max={200} value={againSteps} onChange={(e) => setAgainSteps(e.target.value)} />
+            </label>
+          </div>
+          {again !== run.mode && (
+            <p className="rerun-hint">
+              {run.mode === "explore"
+                ? "This run was an exploration, so its text is a focus, not steps and expected results. As a test case the agent follows it literally and may end BLOCKED."
+                : "The test case becomes the focus of an exploration: the agent looks for bugs around it instead of checking each expected result."}
+            </p>
+          )}
+          {againError && <p className="warn" role="alert">{againError}</p>}
+          <div className="rerun-row">
+            <button type="submit" className="btn small primary" disabled={starting}>{starting ? "Starting…" : "Start"}</button>
+            <button type="button" className="btn small ghost" onClick={() => setChooser(false)}>Cancel</button>
+          </div>
+        </form>
+      )}
 
       {open && (
         <ol className="steps">
