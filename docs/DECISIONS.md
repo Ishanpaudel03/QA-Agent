@@ -58,13 +58,15 @@ Newest entries at the top.
 - A per-provider switch: more code, and the same rule is fine everywhere we know of.
 - Do nothing: in runs 36 and 37 about 70 to 75 percent of input tokens were re-sent reasoning.
 
-**Trade-offs / limitations:** The saving depends on how much the model thinks per step. In a tiny real A/B (8 steps, about 80 tokens per step) the growth was +79 vs +101 tokens per call, so it barely shows there. The estimate for a run like 39 is about 35 percent fewer input tokens, and much more for runs like 36. That is a prediction from the regression and has not been measured on a real run yet. To check: the `tokens` figure on each step should stop climbing as steps pass.
+**Trade-offs / limitations:** The saving depends on how much the model thinks per step. In a tiny real A/B (8 steps, about 80 tokens per step) the growth was +79 vs +101 tokens per call, so it barely shows there. The estimate for a run like 39 was about 35 percent fewer input tokens, and much more for runs like 36. That was a prediction from the regression.
+
+**Checked on a real run (run 41, 78 steps, 2026-11-02): the saving did not show up.** At step 39 the prompt was 11,460 / 11,706 / 11,841 tokens in runs 39 / 40 / 41, and it grew about 100 tokens per step in all three, with and without the trim. The model writes 240 to 330 tokens per step, so most of its output was not being re-sent even before the change. The regression fitted because longer runs cost more for other reasons (more steps, more screenshots kept), not because reasoning was re-billed. So treat this change as harmless and tested, but not as a proven token saving, and the 70 to 75 percent figure for runs 36 and 37 as unverified. A model that returns more reasoning might still benefit.
 
 **Key terms:** *Reasoning tokens*: the model's hidden thinking, billed as output when written and as input whenever it is sent back.
 
 **Files touched:** `qa_agent/agent.py`, `tests/test_agent.py`, `docs/DECISIONS.md`
 
-**Interview line:** "Token usage tracked the model's own output, so I probed the API, found its hidden reasoning was being re-billed as input on every call, and trimmed it from old turns the same way we trim old page snapshots."
+**Interview line:** "I suspected hidden reasoning was being re-billed as input, trimmed it from old turns, then measured a real 78-step run and found it made no visible difference for this model, so I record it as a safe no-regret change, not an optimisation."
 
 ---
 
