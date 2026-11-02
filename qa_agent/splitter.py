@@ -37,6 +37,9 @@ Rules:
 - Lines before the first case that apply to all cases (an introduction, setup notes, "run these in the portal") are NOT part of any case: leave them out of every range.
 - If the whole text is a single test case, report exactly one case."""
 
+# The header split_cases writes on every case. A text that starts with it is already one case, so a
+# re-run must not split it again.
+CASE_HEADER = re.compile(r"Case \d+ of \d+: ")
 _IGNORABLE = re.compile(r"^[\s\-=_*#~]*$")  # blank lines and separators such as --- or ===
 
 

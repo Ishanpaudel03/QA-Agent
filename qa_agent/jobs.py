@@ -25,7 +25,7 @@ from .cases import URL_RE, TestCase
 from .llm import LLMClient, LLMError
 from .media import LocalMedia
 from .report import ICON, collect_bugs, write_case_report
-from .splitter import split_cases
+from .splitter import CASE_HEADER, split_cases
 from .store import Store, _now
 
 MAX_PREVIOUS_BUGS = 30      # bug titles passed to a follow-up run; bounds the prompt size
@@ -111,20 +111,21 @@ class RunManager:
         return run
 
     def submit_cases(self, conversation_id: int, mode: str, text: str, headed: Optional[bool] = None,
-                     max_steps: Optional[int] = None) -> list[tuple[dict, str]]:
+                     max_steps: Optional[int] = None, rerun_of: Optional[int] = None) -> list[tuple[dict, str]]:
         """Queue one run per test case in `text`, as (run, the text of that case).
 
         Several pasted cases in one run would share one step budget and one verdict, and the agent
         would test the first and stop. Anything we can't split with confidence stays one run, as
         before; explore mode never splits, because a focus text may legitimately be long.
+        Text that is already one split case ("Case 2 of 5: ...") is not split again.
         """
         texts = None
-        if mode == "run":
+        if mode == "run" and not CASE_HEADER.match(text):
             try:
                 texts = split_cases(text, self.make_client())
             except LLMError:
                 texts = None  # no key, or the provider is down: the run itself reports that in the usual way
-        return [(self.submit(conversation_id, mode, t, headed=headed, max_steps=max_steps), t)
+        return [(self.submit(conversation_id, mode, t, headed=headed, max_steps=max_steps, rerun_of=rerun_of), t)
                 for t in texts or [text]]
 
     def cancel(self, run_id: int) -> bool:

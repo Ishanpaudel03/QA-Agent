@@ -4,6 +4,26 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-02] Run again as a test case splits a list that was explored whole
+
+**What we built:** "Run again" as a test case now goes through the same splitter as a normal send. A pasted list that was first run whole in explore mode becomes one queued run per case. A text that already starts with "Case n of N:" is not split again.
+
+**Why:** Run 54 re-ran run 43 (a 10-case list explored whole) as a test case. The re-run skipped the splitter, so all ten cases shared one run and one 80-step budget, and it ended cancelled with no verdict. Choosing Test case means "check each case with its own verdict", so the split belongs there.
+
+**Alternatives considered:**
+- Split on every re-run: an already-split case could be cut into nonsense.
+- Show the detected cases and ask for confirmation first: safer, but a normal send doesn't ask either, and it needs a new screen.
+
+**Trade-offs / limitations:** Re-running as a test case costs one extra model call for the split. The "already split" check is a text convention (the header the splitter writes); if someone edits the header out, the text is sent to the splitter again, which sees one case and falls back to one run. Splitting does not stop cases from creating real orders on staging.
+
+**Key terms:** *Already split*: text that starts with the "Case n of N:" header the splitter writes.
+
+**Files touched:** `qa_agent/splitter.py`, `qa_agent/jobs.py`, `qa_agent/server.py`, `web/src/api.ts`, `web/src/components/RunCard.tsx`, `tests/test_server.py`, `docs/DECISIONS.md`
+
+**Interview line:** A re-run must follow the same rules as a fresh run, so I fixed the one path that skipped the splitter and marked already-split text so it is never split twice.
+
+---
+
 ## [2026-11-02] Run again: repeat an earlier run's text as an exploration or as a test case
 
 **What we built:** Every finished run (done, error or cancelled) has a "↻ Run again" button. It opens a small form under the run with the mode (Explore or Test case, the original pre-marked), a Show browser tick and a Max steps box, both pre-filled from the original run. Start creates a new run of the same text in the same chat, with a message above it ("↻ Run #44 again as a test case") and a "↻ re-run of #44" note on its card.

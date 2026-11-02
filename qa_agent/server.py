@@ -229,20 +229,27 @@ def create_app(store: Store, media: LocalMedia, runs: RunManager, sessions_dir: 
     def rerun(run_id: int, body: RerunIn):
         """Run an earlier run's text again, in the mode the tester picks, in the same chat.
 
-        It repeats the text, not the page: whatever the first run created still exists. The text is already
-        one case (a pasted list was split when it was first sent), so it is not split again.
+        It repeats the text, not the page: whatever the first run created still exists. As a test case,
+        a text that was never split (it was explored as a whole pasted list) is split into one run per
+        case, like a normal send; a text that already is one case ("Case 2 of 5: ...") is not split again.
         """
         old = _get("Run", store.get_run(run_id))
         if old["status"] in ("queued", "running"):
             raise HTTPException(409, "This run hasn't finished yet")
-        run = runs.submit(old["conversation_id"], body.mode, old["goal"],
-                          headed=bool(old["headed"]) if body.show_browser is None else body.show_browser,
-                          max_steps=min(old["max_steps"], 200) if body.max_steps is None else body.max_steps,
-                          rerun_of=run_id)
+        placed = runs.submit_cases(old["conversation_id"], body.mode, old["goal"],
+                                   headed=bool(old["headed"]) if body.show_browser is None else body.show_browser,
+                                   max_steps=min(old["max_steps"], 200) if body.max_steps is None else body.max_steps,
+                                   rerun_of=run_id)
         kind = "a test case" if body.mode == "run" else "an exploration"
-        message = store.add_message(old["conversation_id"], "user",
-                                    f"↻ Run #{run_id} again as {kind}\n\n{old['goal']}", run_id=run["id"])
-        return {"message": message, "run": run}
+        if len(placed) > 1:
+            store.add_message(old["conversation_id"], "agent",
+                              f"Found {len(placed)} test cases in run #{run_id}. Running them one after another, "
+                              f"each with its own verdict and up to {placed[0][0]['max_steps']} steps.")
+        messages = [store.add_message(old["conversation_id"], "user", f"↻ Run #{run_id} again as {kind}\n\n{text}",
+                                      run_id=run["id"]) for run, text in placed]
+        runs_started = [run for run, _ in placed]
+        # `message` and `run` are the first one, as when a re-run always made exactly one run.
+        return {"message": messages[0], "run": runs_started[0], "messages": messages, "runs": runs_started}
 
     @app.get("/api/conversations/{conversation_id}/bugs")
     def conversation_bugs(conversation_id: int, severity: Optional[str] = None):

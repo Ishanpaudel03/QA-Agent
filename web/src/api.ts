@@ -169,6 +169,6 @@ export const api = {
   play: (id: number) => request<{ playing: boolean }>("POST", `/api/runs/${id}/play`),
   // "Run again": the same text as a new run in this chat. Blank settings mean "as the original run".
   rerun: (id: number, opts: { mode: RunMode; max_steps?: number; show_browser?: boolean }) =>
-    request<{ message: Message; run: Run }>("POST", `/api/runs/${id}/rerun`, opts),
+    request<{ message: Message; run: Run; messages: Message[]; runs: Run[] }>("POST", `/api/runs/${id}/rerun`, opts),
   eventsUrl: (id: number) => `/api/runs/${id}/events`,
 };

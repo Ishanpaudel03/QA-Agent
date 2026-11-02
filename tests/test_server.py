@@ -520,22 +520,58 @@ class ApiTest(Base):
             with self.subTest(bad):
                 self.assertEqual(self.api.post(f"/api/runs/{live['id']}/rerun", json=bad).status_code, 422)
 
-    def test_run_again_works_for_a_cancelled_run_and_does_not_split_the_text_again(self):
+    def finished_run(self, mode, text):
+        run = self.runs.submit(self.chat["id"], mode, text)
+        self.runs.wait_idle()
+        return run
+
+    def test_run_again_as_a_test_case_splits_a_list_that_was_explored_whole(self):
         model = SplitModel(TWO_CASES)
         self.runs.make_client = lambda: model
-        fake_run_case.gate = threading.Event()
-        run = self.runs.submit(self.chat["id"], "run", PASTED)   # one case, however long its text
-        for _, ev in self.runs.follow(run["id"]):
-            if ev and ev["type"] == "step":
-                break
-        self.runs.cancel(run["id"])
-        fake_run_case.gate.set()
+        explored = self.finished_run("explore", PASTED)     # explore keeps a long text as one run
+        self.assertEqual(model.calls, 0)
+        body = self.api.post(f"/api/runs/{explored['id']}/rerun", json={"mode": "run", "max_steps": 40}).json()
+        self.assertEqual(model.calls, 1)
+        self.assertEqual(len(body["runs"]), 2)
+        self.assertEqual({r["rerun_of"] for r in body["runs"]}, {explored["id"]})
+        self.assertEqual({(r["mode"], r["max_steps"]) for r in body["runs"]}, {("run", 40)})
+        self.assertEqual(body["run"]["id"], body["runs"][0]["id"])
+        self.assertEqual([m["run_id"] for m in body["messages"]], [r["id"] for r in body["runs"]])
+        self.assertIn("Case 2 of 2: Logout works", body["messages"][1]["content"])
+        self.assertTrue(body["messages"][1]["content"].startswith(f"↻ Run #{explored['id']} again as a test case"))
         self.runs.wait_idle()
-        body = self.api.post(f"/api/runs/{run['id']}/rerun", json={"mode": "run"}).json()
-        self.assertEqual(body["run"]["goal"], PASTED)
-        self.assertEqual(model.calls, 0)  # a re-run never asks the model to split
+        notice = [m for m in self.store.list_messages(self.chat["id"]) if m["role"] == "agent" and m["run_id"] is None]
+        self.assertIn("Found 2 test cases in run #", notice[0]["content"])
+
+    def test_run_again_as_exploration_never_splits(self):
+        model = SplitModel(TWO_CASES)
+        self.runs.make_client = lambda: model
+        old = self.finished_run("run", PASTED)
+        body = self.api.post(f"/api/runs/{old['id']}/rerun", json={"mode": "explore"}).json()
+        self.assertEqual((len(body["runs"]), model.calls), (1, 0))
         self.runs.wait_idle()
-        self.assertEqual(len([r for r in self.store.list_runs(self.chat["id"])]), 2)
+
+    def test_run_again_does_not_split_a_case_that_is_already_split(self):
+        model = SplitModel(TWO_CASES)
+        self.runs.make_client = lambda: model
+        case = "Case 2 of 2: Logout works\n(Test ONLY this case. The other cases are run separately.)\n\n" + PASTED
+        old = self.finished_run("run", case)
+        body = self.api.post(f"/api/runs/{old['id']}/rerun", json={"mode": "run"}).json()
+        self.assertEqual((len(body["runs"]), model.calls), (1, 0))
+        self.assertEqual(body["run"]["goal"], case)
+        self.runs.wait_idle()
+
+    def test_run_again_as_a_test_case_falls_back_to_one_run_when_the_split_fails(self):
+        from qa_agent.llm import LLMError
+
+        def no_key():
+            raise LLMError("OPENROUTER_API_KEY is not set")
+
+        self.runs.make_client = no_key
+        old = self.finished_run("explore", PASTED)
+        body = self.api.post(f"/api/runs/{old['id']}/rerun", json={"mode": "run"}).json()
+        self.assertEqual((len(body["runs"]), body["run"]["goal"]), (1, PASTED))
+        self.runs.wait_idle()
 
     def test_chat_flow_end_to_end(self):
         r = self.api.post(f"/api/conversations/{self.chat['id']}/messages",

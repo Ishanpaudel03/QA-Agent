@@ -10,6 +10,7 @@ interface Props {
 }
 
 const LIVE: RunStatus[] = ["queued", "running", "paused"];
+const CASE_HEADER = /^Case \d+ of \d+: /; // the header the splitter writes; same rule as the server
 
 /** One run inside the chat: its status, and its steps streaming in while it runs. */
 export function RunCard({ run, environment, onOpenImage, onActivity, onFinished }: Props) {
@@ -195,6 +196,13 @@ export function RunCard({ run, environment, onOpenImage, onActivity, onFinished 
               <input type="number" min={1} max={200} value={againSteps} onChange={(e) => setAgainSteps(e.target.value)} />
             </label>
           </div>
+          {again === "run" && (
+            <p className="rerun-hint">
+              {CASE_HEADER.test(run.goal)
+                ? "This is already a single case, so it runs as one test case."
+                : "If the text holds several test cases, it is split into one run per case, each with its own verdict and step budget."}
+            </p>
+          )}
           {again !== run.mode && (
             <p className="rerun-hint">
               {run.mode === "explore"
