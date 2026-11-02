@@ -4,6 +4,29 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-01] In a batch of actions, only the last one waits for the page and reads it
+
+**What we built:** When the model sends several actions in one reply, typically typing into the fields of a form, the plain `type` actions before the last one wait only 0.25 seconds and send no page snapshot. Only the last action of the reply waits for the page to settle and reports the page. The prompts now tell the model it may batch field-filling this way, and never across a click or navigation.
+
+**Why:** Run 39 spent 66 of its 149 seconds on page work, and 25 steps sat at the same ~1.4 second floor, the fixed minimum of the settle wait. The model had already batched 8 typing actions, but each still paid the full wait and put a full page snapshot (about 4,000 tokens) into the conversation, although the model reads the page once, after the batch. A demo form with 3 fields went from 4.1 s to 2.0 s of page time, and from two kept snapshots to one.
+
+**How it works:** `Browser.execute(..., quick=True)` makes the settle wait 250 ms. `run_case` marks an action quick only if it is a `type` without Enter and not the last browser action of its reply. Skipping the snapshot also means ids are not renumbered mid-batch, so every id in the reply still matches the one observation the model chose them from, which makes batching safer than before.
+
+**Alternatives considered:**
+- Shorten the wait after *every* `type`: tempting, but typing can trigger inline validation after about 300 to 500 ms. A shorter wait could miss the message and make the agent report a false bug. This variant only skips a wait nobody would read anyway.
+- Quick mode for clicks and selections too: a click can navigate and a country selection can load a state list the next action depends on, so those keep the full wait.
+- One shared wait for the whole batch: more complicated, and the last action's wait already covers it.
+
+**Trade-offs / limitations:** If an early action in a batch errors, the later ones still run (as before). In run 40 only 5 actions were batched and the saving (about 5 seconds) was invisible next to a 25-second swing in model speed, so one pair of runs cannot show this effect. A form that depends on typing revealing a new field needs a reply per step, and the prompt says so.
+
+**Key terms:** *Settle*: waiting until the page has finished reacting to an action. *Batch*: several actions sent by the model in one reply.
+
+**Files touched:** `qa_agent/browser.py`, `qa_agent/agent.py`, `tests/test_agent.py`, `tests/test_batching.py`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`
+
+**Interview line:** "The agent waited for the page after every keystroke-level action even when the model only reads the page once per batch, so I made only the last action of a reply pay for the wait, which halved page time on forms."
+
+---
+
 ## [2026-11-01] An explicit "create X" in an exploration is allowed to complete
 
 **What we built:** The explore prompt's safety rules now say that if the focus explicitly tells the agent to do one of the normally forbidden things (for example "create a manual order"), it does exactly that and nothing beyond it. Creating an order does not mean paying for it or sending it.

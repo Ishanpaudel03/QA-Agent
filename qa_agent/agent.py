@@ -31,6 +31,7 @@ How you work:
 - After every action you receive a fresh observation: URL, interactive elements as [id] entries, visible text, and any new console errors, failed network requests or dialogs.
 - Act on elements by their [id] from the LATEST observation only. Ids are reassigned after each action.
 - When an action returns ERROR, read its reason and change your approach. Never repeat the same failing action more than twice.
+- To fill several fields of one form, send those `type` actions together in one reply: you see the page once, after the last action, and all ids come from the same observation. Never batch across a click, a navigation or anything else that changes the page.
 - Elements marked (clickable) are rows, cards or tiles that open something when clicked.
 - Elements inside embedded frames (for example a payment card form) are listed under an `--- in iframe ... ---` header, after the page's own elements. Act on them by [id] like any other element. Card fields show only how many characters they hold, never the value.
 - Follow the test steps in order. If a step cannot be performed as written, that is a finding.
@@ -108,6 +109,7 @@ EXPLORE_PROMPT = """You are an experienced exploratory QA tester. Nobody gave yo
 How you work:
 - After every action you receive a fresh observation: URL, interactive elements as [id] entries, visible text, and any new console errors, failed network requests or dialogs. Act on elements by their [id] from the LATEST observation only.
 - When an action returns ERROR, read its reason and change your approach. Never repeat the same failing action more than twice.
+- To fill several fields of one form, send those `type` actions together in one reply: you see the page once, after the last action, and all ids come from the same observation. Never batch across a click, a navigation or anything else that changes the page.
 - Each tool result ends with how many actions you have left. Spend them on the focus area you were given; map the main navigation briefly first.
 - Call `screenshot` now and then to check layout, and whenever text alone can't show the problem.
 - Navigate by clicking, like a human. `navigate` only to the start URL or to URLs shown on the page. Never guess record ids or URLs, and never open API endpoints. If a step can't be done through the UI, that is a finding: report it and move on or finish.
@@ -325,6 +327,11 @@ def run_case(
                     continue
 
                 images = []  # screenshots can't go inside a tool message in this format; sent after
+                # The model may send several actions in one reply (typing into the fields of a form). It reads
+                # the page once, after the last one, so only the last needs a settled page and a fresh observation.
+                browser_calls = [tc for tc in reply.tool_calls
+                                 if tc.args is not None and tc.name not in ("finish", "report_bug")]
+                last_action = browser_calls[-1] if browser_calls else None
                 for tc in reply.tool_calls:
                     if tc.args is None:
                         # The format requires an answer to every tool call, so reply with the error.
@@ -369,13 +376,19 @@ def run_case(
                     # Decide before acting: the ids are rebuilt by the next observation. Card
                     # numbers must not reach the step log (database and report.json).
                     hide_text = tc.name == "type" and browser.is_sensitive(tc.args.get("element_id"))
+                    # Only typing qualifies for the short wait: a click or a selection can load something the
+                    # next action depends on, and typing + Enter submits. A field typed into is a quiet action.
+                    quick = tc is not last_action and tc.name == "type" and not tc.args.get("press_enter")
                     acted_at = time.time()
-                    action_result = browser.execute(tc.name, tc.args)
+                    action_result = browser.execute(tc.name, tc.args, quick=True) if quick else browser.execute(tc.name, tc.args)
                     if explore and not _on_site(browser.url, site_host):
                         action_result += (f"\nWARNING: this left the site under test ({_host(browser.url)}). "
                                           "Use go_back now.")
                     shot_path, shot_b64 = browser.screenshot(f"step_{n:02d}.jpg")
-                    content = f"{action_result}{OBS_SEP}{browser.observe()}"
+                    if quick:  # no observation: it would also re-number the ids the rest of this reply is using
+                        content = f"{action_result}\n\n[the page is shown after the last action of this reply]"
+                    else:
+                        content = f"{action_result}{OBS_SEP}{browser.observe()}"
                     content += f"\n\n[actions left: {max_steps - n}]"
                     messages.append({"role": "tool", "tool_call_id": tc.id, "content": content})
                     if tc.name == "screenshot" or always_vision:

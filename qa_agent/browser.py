@@ -29,6 +29,7 @@ MAX_TEXT_CHARS = 4000
 MIN_FRAME_PX = 20        # smaller frames are trackers/ads: skip them
 FRAME_RESERVE = 30       # element slots every frame is guaranteed, so a long page can't crowd it out
 FRAME_TEXT_CHARS = 500   # enough for a validation message inside the frame, cheap in tokens
+QUICK_SETTLE_MS = 250    # the short wait after an action whose result nobody reads yet (see Browser.execute)
 
 # Runs inside ONE frame (the page or an iframe). Finds visible interactive elements, tags them
 # with data-qa-id, and returns a compact description of each. Takes [startId, budget]: ids keep
@@ -48,7 +49,8 @@ INDEX_JS = r"""
   // none of the selectors above. The pointer cursor is the visual hint a human sees, so
   // use it too: take the outermost pointer element (the cursor style is inherited by
   // children), skip anything inside a real control, and skip wrappers that just repeat
-  // the one control inside them.
+  //the one control inside them.
+  
   const nodes = new Set(document.querySelectorAll(SEL));
   const pointer = el => el && getComputedStyle(el).cursor === 'pointer';
   for (const el of document.querySelectorAll('tr, [role=row], li, td, div, article, section, span, img')) {
@@ -234,6 +236,7 @@ class Browser:
         self._id_frame: dict[int, Frame] = {}
         self._sensitive: set[int] = set()
         self._waited_frames: set[Frame] = set()  # frames we already gave extra time to render
+        self._quick = False  # set by execute(quick=True) for the length of one action
 
     # ---------- lifecycle ----------
 
@@ -293,6 +296,9 @@ class Browser:
         """
         # Give the action a moment to start its requests: they often begin slightly
         # after the click, and until then the network still looks idle.
+        if self._quick:
+            self.page.wait_for_timeout(QUICK_SETTLE_MS)
+            return
         self.page.wait_for_timeout(500)
         deadline = time.time() + cap_s
         try:
@@ -366,8 +372,20 @@ class Browser:
 
     # ---------- actions ----------
 
-    def execute(self, name: str, args: dict) -> str:
-        """Run one action. Never raises: failures come back as text so the agent can adapt."""
+    def execute(self, name: str, args: dict, quick: bool = False) -> str:
+        """Run one action. Never raises: failures come back as text so the agent can adapt.
+
+        quick=True waits only a moment afterwards instead of until the page has settled. It is for
+        an action followed by more actions in the same model reply: nobody reads the page until the
+        last one, and that one still gets the full wait.
+        """
+        self._quick = quick
+        try:
+            return self._execute_catching(name, args)
+        finally:
+            self._quick = False
+
+    def _execute_catching(self, name: str, args: dict) -> str:
         try:
             return self._execute(name, args)
         except PlaywrightError as e:

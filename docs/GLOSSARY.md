@@ -69,3 +69,5 @@
 | **Backoff** | Waiting a little longer after each failed attempt (here 2s, 4s, 8s, or the server's `Retry-After`) before trying again. | `_retry_delay()` in `llm.py` |
 | **Rate limit (HTTP 429)** | The provider telling us we are sending requests too fast and must slow down. | `RETRY_STATUS` in `llm.py`; announced in the run card |
 | **Reasoning tokens** | The model's hidden thinking before it answers. Billed as output when written and as input again whenever it is sent back in the history. | `REASONING_KEYS` in `agent.py` |
+| **Settle** | Waiting until the page has finished reacting to an action (requests done, no more changes, no spinners) before reading it. It has a fixed minimum of about 1.4 seconds, which dominates fast runs. | `Browser._settle()` in `browser.py` |
+| **Batch (of actions)** | Several actions the model sends in one reply, such as typing into the fields of a form. The model reads the page once, after the last one, so only the last needs the full settle. | `run_case()` in `agent.py`, `Browser.execute(quick=True)` |

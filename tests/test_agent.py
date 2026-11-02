@@ -24,6 +24,21 @@ def call(name, args=None, raw=None, text=""):
     return Reply(text=text, tool_calls=[tc], message=message, input_tokens=100, output_tokens=10)
 
 
+def multi(*calls_):
+    """One model reply that asks for several actions at once: call("type", {...}), call("type", {...}), ..."""
+    tool_calls = [c.tool_calls[0] for c in calls_]
+    message = {"role": "assistant", "content": "", "tool_calls": [
+        {"id": tc.id, "type": "function", "function": {"name": tc.name, "arguments": tc.raw_args}} for tc in tool_calls]}
+    return Reply(text="", tool_calls=tool_calls, message=message, input_tokens=100, output_tokens=10)
+
+
+def typed(element_id, text, **extra):
+    reply = call("type", {"element_id": element_id, "text": text, **extra})
+    reply.tool_calls[0].id = f"id_type_{element_id}"  # distinct ids: one reply, several tool calls
+    reply.message["tool_calls"][0]["id"] = f"id_type_{element_id}"
+    return reply
+
+
 class FakeClient:
     provider, model = "fake", "scripted"
 
@@ -43,6 +58,7 @@ class FakeBrowser:
         self.events = []
         self.dir = Path(artifacts_dir)
         self.executed = []
+        self.quick_flags = []
 
     def __enter__(self):
         return self
@@ -50,8 +66,9 @@ class FakeBrowser:
     def __exit__(self, *exc):
         pass
 
-    def execute(self, name, args):
+    def execute(self, name, args, quick=False):
         self.executed.append(name)
+        self.quick_flags.append(quick)
         return f"did {name}"
 
     def observe(self):
@@ -186,6 +203,54 @@ class AgentLoopTest(unittest.TestCase):
         self.assertGreaterEqual(r.closing_ms, 50)
         parts = r.startup_ms + sum(s.model_ms + s.act_ms for s in r.steps) + r.finish_ms + r.closing_ms
         self.assertAlmostEqual(parts / 1000, r.duration_s, delta=0.15)  # nothing is left unaccounted
+
+    def test_in_a_batch_only_the_last_action_waits_for_the_page_and_reads_it(self):
+        reply = multi(typed(1, "a"), typed(2, "b"), typed(3, "c"))
+        browsers = []
+
+        def make_browser(*a, **k):
+            browsers.append(FakeBrowser(*a, **k))
+            return browsers[0]
+
+        client = FakeClient([lambda m: reply, lambda m: call("finish", FINISH_PASS)])
+        run_case(self.case, self.out, client, browser_factory=make_browser)
+        self.assertEqual(browsers[0].quick_flags[1:], [True, True, False])  # [0] is run_case's own opening navigate
+        tool_msgs = [m for m in client.seen[1] if m["role"] == "tool"]
+        self.assertEqual(len(tool_msgs), 3, "every tool call is still answered")
+        for early in tool_msgs[:2]:
+            self.assertIn("shown after the last action", early["content"])
+            self.assertNotIn(OBS_SEP, early["content"])  # no page observation: it would cost tokens and renumber ids
+        self.assertIn(OBS_SEP, tool_msgs[2]["content"])  # the last one reports the page
+
+    def test_only_plain_typing_is_ever_quick(self):
+        replies = [
+            multi(call("click", {"element_id": 1}), typed(2, "b")),                      # a click is never quick
+            multi(typed(3, "c", press_enter=True), typed(4, "d")),                       # typing + Enter submits
+            multi(call("select_option", {"element_id": 5, "option": "x"}), typed(6, "f")),  # a selection can load more
+        ]
+        for reply in replies:
+            seen = []
+
+            class Spy(FakeBrowser):
+                def execute(self, name, args, quick=False):
+                    seen.append(quick)
+                    return super().execute(name, args, quick)
+
+            client = FakeClient([lambda m, r=reply: r, lambda m: call("finish", FINISH_PASS)])
+            run_case(self.case, self.out, client, browser_factory=Spy)
+            self.assertEqual(seen[1:], [False, False], [tc.name for tc in reply.tool_calls])  # [0] is the opening navigate
+
+    def test_a_single_action_reply_always_gets_the_full_wait(self):
+        seen = []
+
+        class Spy(FakeBrowser):
+            def execute(self, name, args, quick=False):
+                seen.append(quick)
+                return super().execute(name, args, quick)
+
+        client = FakeClient([lambda m: typed(1, "a"), lambda m: call("finish", FINISH_PASS)])
+        run_case(self.case, self.out, client, browser_factory=Spy)
+        self.assertEqual(seen[1:], [False])  # [0] is the opening navigate
 
     def test_retries_are_charged_to_the_step_whose_model_call_needed_them(self):
         def retried(m):
