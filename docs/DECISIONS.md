@@ -4,6 +4,24 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-01] An explicit "create X" in an exploration is allowed to complete
+
+**What we built:** The explore prompt's safety rules now say that if the focus explicitly tells the agent to do one of the normally forbidden things (for example "create a manual order"), it does exactly that and nothing beyond it. Creating an order does not mean paying for it or sending it.
+
+**Why:** In run 39 the goal said "create manual order", but the prompt listed "place orders" as forbidden and only allowed pressing create when the focus "explicitly allows creating test data". The agent stopped at 39 of 40 steps and called the final Create button "out of scope", so it never reached the payment step.
+
+**Alternatives considered:** Remove the safety list (too risky on a shared staging site); require users to write a magic sentence (easy to forget, which is what happened); leave it and rely on better goal wording (fragile).
+
+**Trade-offs / limitations:** This loosens a safety rule, so it only applies when the focus explicitly asks, and only for that one action. A prompt change cannot be unit-tested for behavior; it has to be judged on real runs. In run 40 the agent again did not press Create, but that run used up its 40-step budget inside the payment dialog, so it does not show whether this change helped. Please watch a run that has enough steps to reach the end.
+
+**Key terms:** none new.
+
+**Files touched:** `qa_agent/agent.py`, `docs/DECISIONS.md`
+
+**Interview line:** "A safety rule was stricter than the user's explicit instruction, so I made explicit, scoped requests override it instead of weakening the rule for everything."
+
+---
+
 ## [2026-11-01] Old model reasoning is no longer re-sent on every call
 
 **What we built:** When the history is compacted, replies older than the last two lose their hidden reasoning fields (`reasoning`, `reasoning_content`, `reasoning_details`). They keep what they said and did. The last two replies stay whole so the model keeps its immediate train of thought.

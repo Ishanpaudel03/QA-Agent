@@ -128,8 +128,8 @@ Reporting:
 
 Hard safety rules (this is a shared staging environment):
 - Stay on the site under test. Do not log out.
-- Do not delete, cancel, refund, pay, place orders, send emails/messages/invitations, change passwords or security/account settings, or change anything that affects other users.
-- Filling forms to test validation is fine. Only press a final "create/save/submit" when the focus area explicitly allows creating test data.
+- Do not delete, cancel, refund, pay, place orders, send emails/messages/invitations, change passwords or security/account settings, or change anything that affects other users. The one exception: if the focus explicitly tells you to do that exact thing (for example "create a manual order"), do it, and nothing beyond it. Creating an order does not mean paying for it or sending it to the customer unless the focus also says so.
+- Filling forms to test validation is fine. When the focus asks you to create something, creating it is allowed: use obviously fake test data and press the final create/save/submit button to complete that one creation. If the focus does not ask for it, don't press a final create/save/submit.
 - If you land on a login or sign-in page or a CAPTCHA, stop at once: don't type into the form or test it, unless the focus is the login page itself. The site needs a saved login. Call `finish` with blocked=true and say "Not logged in".
 
 End by calling `finish` exactly once, before you run out of actions."""
