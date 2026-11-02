@@ -37,6 +37,43 @@ class StoreTest(unittest.TestCase):
         chat = store.create_conversation(1, "c")
         self.assertEqual(store.create_run(chat["id"], "explore", "g", "m", headed=True)["headed"], 1)
 
+    def test_steps_made_before_timing_existed_read_back_as_zero(self):
+        old = Path(self.tmp.name) / "before-timing.db"
+        with sqlite3.connect(old) as db:  # a database from before migration 4
+            for script in MIGRATIONS[:3]:
+                db.executescript(script)
+            db.execute("PRAGMA user_version = 3")
+            db.execute("INSERT INTO targets (name, base_url, created_at) VALUES ('Old', 'https://x', 'now')")
+            db.execute("INSERT INTO conversations (target_id, title, created_at, updated_at) VALUES (1, 'c', 'now', 'now')")
+            db.execute("INSERT INTO runs (conversation_id, mode, goal, model, created_at) VALUES (1, 'explore', 'g', 'm', 'now')")
+            db.execute("INSERT INTO steps (run_id, n, action, created_at) VALUES (1, 1, 'click', 'now')")
+        step = Store(old).list_steps(1)[0]
+        self.assertEqual((step["model_ms"], step["act_ms"], step["prompt_tokens"], step["retries"], step["retry_s"]),
+                         (0, 0, 0, 0, 0))
+
+    def test_runs_made_before_run_timing_existed_read_back_as_zero(self):
+        old = Path(self.tmp.name) / "before-run-timing.db"
+        with sqlite3.connect(old) as db:  # a database from before migration 5
+            for script in MIGRATIONS[:4]:
+                db.executescript(script)
+            db.execute("PRAGMA user_version = 4")
+            db.execute("INSERT INTO targets (name, base_url, created_at) VALUES ('Old', 'https://x', 'now')")
+            db.execute("INSERT INTO conversations (target_id, title, created_at, updated_at) VALUES (1, 'c', 'now', 'now')")
+            db.execute("INSERT INTO runs (conversation_id, mode, goal, model, created_at) VALUES (1, 'explore', 'g', 'm', 'now')")
+        store = Store(old)
+        run = store.get_run(1)
+        self.assertEqual((run["startup_ms"], run["finish_ms"], run["closing_ms"]), (0, 0, 0))
+        updated = store.update_run(1, startup_ms=15000, finish_ms=6000, closing_ms=12000)
+        self.assertEqual((updated["startup_ms"], updated["finish_ms"], updated["closing_ms"]), (15000, 6000, 12000))
+
+    def test_step_timing_round_trips(self):
+        run = self._run()
+        self.store.add_step(run["id"], 1, "click", {"element_id": 4}, "Clicked [4]", model_ms=3200, act_ms=1900,
+                            prompt_tokens=12400, retries=2, retry_s=7.5)
+        step = self.store.list_steps(run["id"])[0]
+        self.assertEqual((step["model_ms"], step["act_ms"], step["prompt_tokens"], step["retries"], step["retry_s"]),
+                         (3200, 1900, 12400, 2, 7.5))
+
     def test_messages_keep_order_and_bump_the_chat(self):
         first = self.store.add_message(self.chat["id"], "user", "test the invoices page")
         self.store.add_message(self.chat["id"], "agent", "Found 2 bugs.")

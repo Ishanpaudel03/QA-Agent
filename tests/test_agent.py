@@ -153,6 +153,67 @@ class AgentLoopTest(unittest.TestCase):
                              hold=lambda: asked.append(1) or 0.0, should_stop=lambda: len(asked) >= 2)
         self.assertIn("Cancelled by the user after 1 step(s)", r.summary)
 
+    def test_each_step_records_model_time_browser_time_and_prompt_size(self):
+        def slow_click(m):
+            time.sleep(0.05)  # a model that takes 50 ms to answer
+            return call("click", {"element_id": 1})
+
+        r, _ = self.run_fake([slow_click, lambda m: call("finish", FINISH_PASS)])
+        step = r.steps[0]
+        self.assertGreaterEqual(step.model_ms, 50)
+        self.assertLess(step.model_ms, 1000)
+        self.assertGreaterEqual(step.act_ms, 0)
+        self.assertEqual(step.prompt_tokens, 100)  # the fake model reports 100 input tokens per call
+        self.assertEqual((step.retries, step.retry_s), (0, 0.0))
+
+    def test_time_outside_the_steps_is_measured_so_the_parts_add_up(self):
+        class SlowEdges(FakeBrowser):
+            def __enter__(self):
+                time.sleep(0.05)  # launching Chrome
+                return self
+
+            def __exit__(self, *exc):
+                time.sleep(0.05)  # closing Chrome
+
+        def slow_finish(m):
+            time.sleep(0.05)  # writing the verdict
+            return call("finish", FINISH_PASS)
+
+        client = FakeClient([lambda m: call("click", {"element_id": 1}), slow_finish])
+        r = run_case(self.case, self.out, client, browser_factory=SlowEdges)
+        self.assertGreaterEqual(r.startup_ms, 50)
+        self.assertGreaterEqual(r.finish_ms, 50)
+        self.assertGreaterEqual(r.closing_ms, 50)
+        parts = r.startup_ms + sum(s.model_ms + s.act_ms for s in r.steps) + r.finish_ms + r.closing_ms
+        self.assertAlmostEqual(parts / 1000, r.duration_s, delta=0.15)  # nothing is left unaccounted
+
+    def test_retries_are_charged_to_the_step_whose_model_call_needed_them(self):
+        def retried(m):
+            reply = call("click", {"element_id": 1})
+            reply.attempts, reply.retry_s = 3, 7.0  # two retries, 7 seconds of waiting
+            return reply
+
+        r, _ = self.run_fake([retried, lambda m: call("click", {"element_id": 1}),
+                              lambda m: call("finish", FINISH_PASS)])
+        self.assertEqual([(s.retries, s.retry_s) for s in r.steps], [(2, 7.0), (0, 0.0)])
+
+    def test_time_of_a_turn_without_a_step_is_carried_to_the_next_step(self):
+        bug = {"title": "t", "severity": "minor", "steps_to_reproduce": ["x"], "expected": "a",
+               "actual": "b", "evidence": "e"}
+
+        def slow(reply_maker):
+            def go(m):
+                time.sleep(0.05)
+                return reply_maker()
+            return go
+
+        # Turn 1 only reports a bug (no browser step); turn 2 clicks. Both turns' model time lands on the click.
+        r, _ = self.run_fake([slow(lambda: call("report_bug", bug)), slow(lambda: call("click", {"element_id": 1})),
+                              lambda m: call("finish", {"summary": "s", "areas_covered": []})], explore=True)
+        self.assertEqual(len(r.steps), 1)
+        self.assertGreaterEqual(r.steps[0].model_ms, 100)
+        self.assertEqual(r.steps[0].prompt_tokens, 100, "the prompt size is that of the call that chose the click")
+
     def test_records_model_and_tokens(self):
         r, _ = self.run_fake([lambda m: call("click", {"element_id": 1}), lambda m: call("finish", FINISH_PASS)])
         self.assertEqual(r.model, "fake:scripted")

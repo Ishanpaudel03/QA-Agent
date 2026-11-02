@@ -76,6 +76,48 @@ class LLMClientTest(unittest.TestCase):
 
     @mock.patch("qa_agent.llm.time.sleep")
     @mock.patch("qa_agent.llm.urllib.request.urlopen")
+    def test_reply_says_how_many_attempts_and_how_long_it_waited(self, urlopen, sleep):
+        urlopen.side_effect = [_http_error(429, retry_after="3"), _http_error(503), _response(OK_REPLY)]
+        reply = self.client.chat([], [])
+        self.assertEqual((reply.attempts, reply.retry_s), (3, 7.0))  # waited 3s (Retry-After) + 4s (backoff)
+
+    @mock.patch("qa_agent.llm.urllib.request.urlopen")
+    def test_a_first_try_success_reports_one_attempt_and_no_waiting(self, urlopen):
+        urlopen.return_value = _response(OK_REPLY)
+        reply = self.client.chat([], [])
+        self.assertEqual((reply.attempts, reply.retry_s), (1, 0.0))
+
+    @mock.patch("qa_agent.llm.time.sleep")
+    @mock.patch("qa_agent.llm.urllib.request.urlopen")
+    def test_on_retry_announces_each_wait_before_it_starts(self, urlopen, sleep):
+        urlopen.side_effect = [_http_error(429, retry_after="3"), urllib.error.URLError("timed out"),
+                               _response(OK_REPLY)]
+        seen = []
+        sleep.side_effect = lambda s: seen.append(("sleep", s))
+        self.client.on_retry = lambda info: seen.append(("told", info))
+        self.client.chat([], [])
+        self.assertEqual(seen, [
+            ("told", {"attempt": 2, "of": 4, "in_s": 3.0, "reason": "HTTP 429"}), ("sleep", 3.0),
+            ("told", {"attempt": 3, "of": 4, "in_s": 4, "reason": "no answer in time"}), ("sleep", 4)])
+
+    @mock.patch("qa_agent.llm.time.sleep")
+    @mock.patch("qa_agent.llm.urllib.request.urlopen")
+    def test_a_broken_retry_callback_does_not_break_the_call(self, urlopen, sleep):
+        urlopen.side_effect = [_http_error(503), _response(OK_REPLY)]
+
+        def broken(info):
+            raise RuntimeError("the UI is gone")
+
+        self.client.on_retry = broken
+        self.assertEqual(self.client.chat([], []).tool_calls[0].name, "click")
+
+    def test_timeout_can_be_set_from_the_environment_and_bad_values_are_ignored(self):
+        for value, expected in (("45", 45.0), ("0", 120), ("-5", 120), ("soon", 120), ("", 120)):
+            with mock.patch.dict("os.environ", {"GEMINI_API_KEY": "k", "QA_AGENT_TIMEOUT_S": value}, clear=True):
+                self.assertEqual(LLMClient.from_env("gemini").timeout_s, expected, value)
+
+    @mock.patch("qa_agent.llm.time.sleep")
+    @mock.patch("qa_agent.llm.urllib.request.urlopen")
     def test_bad_key_fails_without_retry(self, urlopen, sleep):
         urlopen.side_effect = _http_error(401, '{"error": "invalid key"}')
         with self.assertRaisesRegex(LLMError, "HTTP 401.*invalid key"):

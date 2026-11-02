@@ -17,6 +17,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+from typing import Callable, Optional
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,20 @@ class Reply:
     message: dict               # the assistant message exactly as received, to append to the history
     input_tokens: int = 0
     output_tokens: int = 0
+    attempts: int = 1           # HTTP attempts it took; more than 1 means the provider was slow or rate-limiting
+    retry_s: float = 0.0        # seconds spent waiting between those attempts
+
+
+DEFAULT_TIMEOUT_S = 120
+
+
+def _timeout_from_env() -> float:
+    """QA_AGENT_TIMEOUT_S: how long one attempt may wait for the provider. Bad values fall back to the default."""
+    try:
+        seconds = float(os.environ.get("QA_AGENT_TIMEOUT_S", ""))
+    except ValueError:
+        return DEFAULT_TIMEOUT_S
+    return seconds if seconds > 0 else DEFAULT_TIMEOUT_S
 
 
 @dataclass
@@ -75,8 +90,11 @@ class LLMClient:
     provider: str
     model: str
     api_key: str = field(repr=False)   # repr=False keeps the key out of logs and tracebacks
-    timeout_s: float = 120
+    timeout_s: float = DEFAULT_TIMEOUT_S
     max_retries: int = 3
+    # Called before each wait between attempts, so the UI can say "model is slow, retrying in 8s"
+    # instead of looking stuck. Set by whoever runs the agent; never part of the request.
+    on_retry: Optional[Callable[[dict], None]] = field(default=None, repr=False)
 
     @classmethod
     def from_env(cls, provider: str, model: str | None = None) -> "LLMClient":
@@ -87,7 +105,8 @@ class LLMClient:
         if not key:
             raise LLMError(f"{p.key_env} is not set. Get a key at {p.key_url} and put it in .env "
                            f"(see .env.example).")
-        return cls(provider=provider, model=model or p.default_model, api_key=key)
+        return cls(provider=provider, model=model or p.default_model, api_key=key,
+                   timeout_s=_timeout_from_env())
 
     def chat(self, messages: list[dict], tools: list[dict], max_tokens: int = 8192) -> Reply:
         body = {
@@ -97,7 +116,7 @@ class LLMClient:
             "tool_choice": "auto",
             "max_tokens": max_tokens,
         }
-        data = self._post("/chat/completions", body)
+        data, attempts, waited = self._post("/chat/completions", body)
 
         # Some providers (OpenRouter included) can return HTTP 200 with an error inside.
         if "error" in data:
@@ -124,9 +143,21 @@ class LLMClient:
             message=message,
             input_tokens=usage.get("prompt_tokens", 0),
             output_tokens=usage.get("completion_tokens", 0),
+            attempts=attempts,
+            retry_s=waited,
         )
 
-    def _post(self, path: str, body: dict) -> dict:
+    def _will_retry(self, attempt: int, delay: float, reason: str) -> None:
+        if self.on_retry:
+            try:
+                self.on_retry({"attempt": attempt + 2, "of": self.max_retries + 1,
+                               "in_s": round(delay, 1), "reason": reason})
+            except Exception:
+                pass  # a broken status display must never break the model call itself
+
+    def _post(self, path: str, body: dict) -> tuple[dict, int, float]:
+        """POST and parse. Returns (reply, attempts used, seconds spent waiting between attempts)."""
+        waited = 0.0
         req = urllib.request.Request(
             PROVIDERS[self.provider].base_url + path,
             data=json.dumps(body).encode("utf-8"),
@@ -141,16 +172,22 @@ class LLMClient:
         for attempt in range(self.max_retries + 1):
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
-                    return json.loads(resp.read().decode("utf-8"))
+                    return json.loads(resp.read().decode("utf-8")), attempt + 1, waited
             except urllib.error.HTTPError as e:
                 detail = e.read().decode("utf-8", "replace")[:500]
                 if e.code in RETRY_STATUS and attempt < self.max_retries:
-                    time.sleep(_retry_delay(e.headers.get("Retry-After"), attempt))
+                    delay = _retry_delay(e.headers.get("Retry-After"), attempt)
+                    self._will_retry(attempt, delay, f"HTTP {e.code}")
+                    time.sleep(delay)
+                    waited += delay
                     continue
                 raise LLMError(f"{self.provider} HTTP {e.code}: {detail}") from None
             except (urllib.error.URLError, TimeoutError) as e:
                 if attempt < self.max_retries:
-                    time.sleep(_retry_delay(None, attempt))
+                    delay = _retry_delay(None, attempt)
+                    self._will_retry(attempt, delay, "no answer in time" if "timed out" in str(e) else "connection problem")
+                    time.sleep(delay)
+                    waited += delay
                     continue
                 raise LLMError(f"could not reach {self.provider}: {e}") from None
         raise LLMError("unreachable")  # the loop always returns or raises

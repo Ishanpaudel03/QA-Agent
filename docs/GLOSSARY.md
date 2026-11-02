@@ -65,3 +65,6 @@
 | **Call log** | The step-by-step notes Playwright attaches to a timeout error. The reason an action failed is in there, not in the error's first line. | `_failure_hint()` in `browser.py` |
 | **Checkpoint** | A safe place in the agent loop (between steps) where a run may stop or hold. Pause and Cancel only act there. | `run_case()` in `agent.py`, top of the step loop |
 | **Condition variable** | A way for one thread to sleep until another thread signals it, without busy-waiting. A paused run sleeps on one until Play or Cancel wakes it. | `RunManager._hold_if_paused()` in `jobs.py` |
+| **Prompt tokens** | The size of the request sent to the model. It re-reads all of it on every call, so a prompt that keeps growing makes every later step slower and costlier. | `Step.prompt_tokens` in `agent.py`; shown on each step row |
+| **Backoff** | Waiting a little longer after each failed attempt (here 2s, 4s, 8s, or the server's `Retry-After`) before trying again. | `_retry_delay()` in `llm.py` |
+| **Rate limit (HTTP 429)** | The provider telling us we are sending requests too fast and must slow down. | `RETRY_STATUS` in `llm.py`; announced in the run card |

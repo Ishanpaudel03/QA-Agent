@@ -4,6 +4,51 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-01] Runs also time browser start-up, the final answer and wrap-up
+
+**What we built:** Each run now records `startup_ms` (launching the browser and opening the first page), `finish_ms` (the model's last turn, which writes the verdict) and `closing_ms` (closing the browser plus the server saving bugs and the report). The run card header shows `setup` and `wrap-up`.
+
+**Why:** In run 39 the per-step timing explained 116 of 149 seconds. About 33 seconds were outside any step (about 15 s of start-up and about 18 s at the end), and there was no way to see what they consisted of.
+
+**How it works:** `run_case` times the opening, the final turn (the model time no step claimed) and the browser close. `RunManager` adds its own saving time to `closing_ms`. A test checks that start-up + steps + finish + closing add up to the run's duration within 0.15 s. Older runs read as zero and show nothing.
+
+**Alternatives considered:** Infer it from timestamps (that is how we found the gap, but not what is in it); log to a file (invisible to the user).
+
+**Trade-offs / limitations:** `closing_ms` still lumps the browser close and the server's saving together, and `startup_ms` lumps the browser launch with the first page load. Splitting them is easy later if one of them turns out to be big.
+
+**Key terms:** none new.
+
+**Files touched:** `qa_agent/agent.py`, `qa_agent/store.py` (migration 5), `qa_agent/jobs.py`, `web/src/api.ts`, `web/src/components/RunCard.tsx`, `tests/test_agent.py`, `tests/test_store.py`, `tests/test_server.py`, `docs/DECISIONS.md`
+
+**Interview line:** "Instrumentation explained most of a run's time but left a third unaccounted, so I timed start-up, the final answer and shutdown too, and added a test that all the parts sum to the whole."
+
+---
+
+## [2026-11-01] Runs show where their time goes, and a slow model is announced
+
+**What we built:** Every step now records how long the model call took, how long the browser took (action, waiting for the page to settle, screenshot, reading the page), the size of the request in tokens, and any retries. The run card shows this per step (`model 3.2s · page 1.9s · 12.4k tokens`) and as a total in the header. When the provider is slow or rate-limiting, the page says "The model is slow or rate-limited (HTTP 429). Retrying in 8s" instead of looking stuck. The per-request timeout can be set with `QA_AGENT_TIMEOUT_S`.
+
+**Why:** Runs 36 and 37 took 22 and 31 seconds per step, while runs 33 and 35 on the same model took 4 and 7. From the timestamps alone we could tell the *model* steps (screenshot, wait) were the slow ones, but not why. Without a breakdown every speed-up would be a guess.
+
+**How it works:** `run_case` times `client.chat` and the browser work around each action. A turn that produces no browser step (a bug report) is folded into the next step, so the per-step numbers add up to the real time. `LLMClient` now returns `attempts` and `retry_s` on every reply and calls an optional `on_retry` callback before each wait; `RunManager` wires that to the live event stream. Five new columns on `steps` (migration 4) hold the numbers as real columns, so one SQL query can add them up. Older steps read back as zero and the UI shows nothing for them.
+
+**Alternatives considered:**
+- Store the timing as one JSON column: more flexible, but you can't sum it with a plain query.
+- Log timings to a file: invisible to the person watching the run.
+- Lower the 120-second timeout right away: it might cut off a call that is merely slow and make things worse. The default stays until the new numbers say otherwise.
+
+**Trade-offs / limitations:** The model time of the *last* turn (the one that calls `finish`) is not attached to any step. `act_ms` lumps the action, the settle wait, the screenshot and the page read together; splitting them is possible later. The timing says where the time went, not why: a slow provider and a growing prompt both look like a slow `model` figure, which is what the token count helps tell apart.
+
+**How to read it (the next experiment):** Watch `tokens` on the first step and on step 30. If it climbs by roughly the model's output tokens per step (about 1.3k in run 36), then the model's hidden reasoning is being sent back on every call. That would explain the 29k-token average and the slowdown late in a run. It is a hypothesis from arithmetic on four runs, and this feature is how we confirm it before changing anything.
+
+**Key terms:** *Prompt tokens*: the size of the request we send to the model; the model re-reads all of it on every call. *Backoff*: waiting a little longer after each failed attempt. *Rate limit (HTTP 429)*: the provider telling us to slow down.
+
+**Files touched:** `qa_agent/llm.py`, `qa_agent/agent.py`, `qa_agent/store.py`, `qa_agent/jobs.py`, `web/src/api.ts`, `web/src/components/RunCard.tsx`, `web/src/styles.css`, `.env.example`, `tests/test_llm.py`, `tests/test_agent.py`, `tests/test_store.py`, `tests/test_server.py`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`
+
+**Interview line:** "Our runs were slow and I couldn't say why, so I instrumented every step to split model time from browser time and prompt size, and the data showed the model calls and a growing prompt were the problem, not the browser."
+
+---
+
 ## [2026-10-31] Pause / Play for a live run
 
 **What we built:** A Pause button on a running run and a Play button once it is held. Pause takes effect after the current step (same as Cancel), the run then waits with its browser still open, and Play continues it. A paused run that is forgotten is stopped after 30 minutes. Cancel still works while paused.

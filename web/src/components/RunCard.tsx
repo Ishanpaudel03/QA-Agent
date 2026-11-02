@@ -18,6 +18,7 @@ export function RunCard({ run, onOpenImage, onActivity, onFinished }: Props) {
   const [loaded, setLoaded] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [pausing, setPausing] = useState(false); // Pause clicked; the run holds after its current step
+  const [retryNote, setRetryNote] = useState(""); // the model is slow or rate-limited and the server is retrying
   const live = LIVE.includes(status);
 
   // A live run: listen to the server's event feed. EventSource reconnects by itself
@@ -33,7 +34,12 @@ export function RunCard({ run, onOpenImage, onActivity, onFinished }: Props) {
     source.addEventListener("step", (e) => {
       const step = JSON.parse((e as MessageEvent).data) as Step;
       setSteps((prev) => (prev.some((s) => s.id === step.id) ? prev : [...prev, step]));
+      setRetryNote(""); // the model answered, so the wait is over
       onActivity();
+    });
+    source.addEventListener("retry", (e) => {
+      const r = JSON.parse((e as MessageEvent).data) as { attempt: number; of: number; in_s: number; reason: string };
+      setRetryNote(`The model is slow or rate-limited (${r.reason}). Retrying in ${r.in_s}s, attempt ${r.attempt} of ${r.of}.`);
     });
     source.addEventListener("bug", () => onActivity());
     source.addEventListener("done", (e) => {
@@ -92,6 +98,12 @@ export function RunCard({ run, onOpenImage, onActivity, onFinished }: Props) {
           <StatusPill status={status} verdict={finishedRun?.verdict ?? null} />
           <span className="run-meta">
             {steps.length > 0 && `${steps.length} step${steps.length === 1 ? "" : "s"}`}
+            {timeTotals(steps)}
+            {finishedRun && finishedRun.startup_ms > 0 && (
+              <span title="setup: starting the browser and opening the first page. wrap-up: the model's final answer, closing the browser and saving the report.">
+                {` · setup ${secs(finishedRun.startup_ms)} · wrap-up ${secs(finishedRun.finish_ms + finishedRun.closing_ms)}`}
+              </span>
+            )}
             {finishedRun && finishedRun.input_tokens > 0 &&
               ` · ${(finishedRun.input_tokens + finishedRun.output_tokens).toLocaleString()} tokens`}
           </span>
@@ -125,6 +137,14 @@ export function RunCard({ run, onOpenImage, onActivity, onFinished }: Props) {
                   <code>{describe(s)}</code>
                   <span className={s.result.startsWith("ERROR") ? "result err" : "result"}>{s.result}</span>
                 </p>
+                {measured(s) && (
+                  <p className={s.model_ms > SLOW_MS || s.retries > 0 ? "timing slow" : "timing"}
+                    title="model: the call that chose this step. page: the browser acting, waiting for the page to settle, screenshot and reading it. tokens: size of the request sent to the model.">
+                    model {secs(s.model_ms)} · page {secs(s.act_ms)}
+                    {s.prompt_tokens > 0 && ` · ${tokens(s.prompt_tokens)} tokens`}
+                    {s.retries > 0 && ` · retried ${s.retries}× (${s.retry_s}s waiting)`}
+                  </p>
+                )}
               </div>
               {s.screenshot_url && (
                 <button className="thumb" onClick={() => onOpenImage(s.screenshot_url!)} aria-label={`Screenshot of step ${s.n}`}>
@@ -144,7 +164,7 @@ export function RunCard({ run, onOpenImage, onActivity, onFinished }: Props) {
           {live && status !== "paused" && (
             <li className="step pending">
               <span className="dot-pulse" aria-hidden />
-              {status === "queued" ? "Waiting for the previous run to finish…" : "Working…"}
+              {status === "queued" ? "Waiting for the previous run to finish…" : retryNote || "Working…"}
             </li>
           )}
           {!live && loaded && steps.length === 0 && <li className="step empty">No browser steps were recorded.</li>}
@@ -153,6 +173,31 @@ export function RunCard({ run, onOpenImage, onActivity, onFinished }: Props) {
       {finishedRun?.error && <p className="run-error">{finishedRun.error}</p>}
     </section>
   );
+}
+
+const SLOW_MS = 15000; // a model call slower than this is highlighted
+
+/** Steps recorded before timing existed have all zeros: show nothing for them instead of "0.0s". */
+function measured(s: Step): boolean {
+  return s.model_ms > 0 || s.act_ms > 0;
+}
+
+function secs(ms: number): string {
+  const s = ms / 1000;
+  return s < 10 ? `${s.toFixed(1)}s` : `${Math.round(s)}s`;
+}
+
+function tokens(n: number): string {
+  return n < 1000 ? String(n) : `${(n / 1000).toFixed(1)}k`;
+}
+
+/** The run's time split, e.g. " · model 142s · page 61s": which side is slow, at a glance. */
+function timeTotals(steps: Step[]): string {
+  const withTiming = steps.filter(measured);
+  if (withTiming.length === 0) return "";
+  const model = withTiming.reduce((sum, s) => sum + s.model_ms, 0);
+  const page = withTiming.reduce((sum, s) => sum + s.act_ms, 0);
+  return ` · model ${secs(model)} · page ${secs(page)}`;
 }
 
 function StatusPill({ status, verdict }: { status: RunStatus; verdict: string | null }) {

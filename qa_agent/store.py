@@ -106,12 +106,28 @@ MIGRATIONS = [
     """
     ALTER TABLE runs ADD COLUMN max_steps INTEGER NOT NULL DEFAULT 40 CHECK (max_steps BETWEEN 1 AND 1000);
     """,
+    # 4: where each step's time went, so "why was this run slow?" has an answer. Real columns, not JSON,
+    #    so a plain SQL query can add them up. Steps recorded before this keep zeros ("not measured").
+    """
+    ALTER TABLE steps ADD COLUMN model_ms      INTEGER NOT NULL DEFAULT 0;  -- the model call that chose the step
+    ALTER TABLE steps ADD COLUMN act_ms        INTEGER NOT NULL DEFAULT 0;  -- browser: action + settle + screenshot + observe
+    ALTER TABLE steps ADD COLUMN prompt_tokens INTEGER NOT NULL DEFAULT 0;  -- request size; growth = growing prompt
+    ALTER TABLE steps ADD COLUMN retries       INTEGER NOT NULL DEFAULT 0;  -- extra model attempts
+    ALTER TABLE steps ADD COLUMN retry_s       REAL    NOT NULL DEFAULT 0;  -- seconds waited between attempts
+    """,
+    # 5: the time that is not in any step, so a run's parts add up to its whole: browser start, the model's
+    #    final answer, and shutting down plus saving. Zero = not measured (older runs).
+    """
+    ALTER TABLE runs ADD COLUMN startup_ms INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE runs ADD COLUMN finish_ms  INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE runs ADD COLUMN closing_ms INTEGER NOT NULL DEFAULT 0;
+    """,
 ]
 
 # The only columns callers may change after creation.
 _TARGET_FIELDS = {"name", "base_url", "rules", "session_path"}
 _RUN_FIELDS = {"status", "verdict", "summary", "error", "input_tokens", "output_tokens",
-               "run_dir", "finished_at"}
+               "run_dir", "finished_at", "startup_ms", "finish_ms", "closing_ms"}
 
 
 def _now() -> str:
@@ -263,10 +279,12 @@ class Store:
             return cur.rowcount
 
     def add_step(self, run_id: int, n: int, action: str, args: dict, result: str,
-                 thought: str = "", screenshot: str | None = None) -> dict:
+                 thought: str = "", screenshot: str | None = None, model_ms: int = 0, act_ms: int = 0,
+                 prompt_tokens: int = 0, retries: int = 0, retry_s: float = 0.0) -> dict:
         step = self._insert("steps", {"run_id": run_id, "n": n, "action": action, "args": json.dumps(args),
                                       "result": result, "thought": thought, "screenshot": screenshot,
-                                      "created_at": _now()})
+                                      "model_ms": model_ms, "act_ms": act_ms, "prompt_tokens": prompt_tokens,
+                                      "retries": retries, "retry_s": retry_s, "created_at": _now()})
         step["args"] = args
         return step
 

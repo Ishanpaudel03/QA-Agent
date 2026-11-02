@@ -59,6 +59,10 @@ export interface Run {
   error: string | null;
   input_tokens: number;
   output_tokens: number;
+  // Time outside the steps (zero for runs made before it was measured): browser start, the final answer, closing.
+  startup_ms: number;
+  finish_ms: number;
+  closing_ms: number;
   created_at: string;
   finished_at: string | null;
 }
@@ -73,6 +77,12 @@ export interface Step {
   thought: string;
   screenshot_url: string | null;
   created_at: string;
+  // Where the step's time went. All zero for steps recorded before this was measured.
+  model_ms: number;
+  act_ms: number;
+  prompt_tokens: number;
+  retries: number;
+  retry_s: number;
 }
 
 export interface Bug {

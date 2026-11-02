@@ -177,6 +177,14 @@ class Step:
     result: str
     screenshot: str | None = None
     thought: str = ""
+    # Where this step's time went. model_ms is the model call that chose the step (turns that
+    # produced no step, like a bug report, are folded into the next one); act_ms is everything
+    # the browser did for it: the action, waiting for the page to settle, screenshot, observation.
+    model_ms: int = 0
+    act_ms: int = 0
+    prompt_tokens: int = 0     # size of the request that chose this step: a growing number means a growing prompt
+    retries: int = 0           # extra model attempts (provider slow or rate-limiting)
+    retry_s: float = 0.0       # seconds spent waiting between those attempts
 
 
 @dataclass
@@ -193,6 +201,10 @@ class CaseResult:
     output_tokens: int = 0
     duration_s: float = 0.0
     error: str | None = None
+    # Time outside the steps, so that startup + steps + finish + closing add up to the run's real time:
+    startup_ms: int = 0   # launching the browser and opening the first page
+    finish_ms: int = 0    # the model's last turn(s) that produced no step (the verdict, in practice)
+    closing_ms: int = 0   # shutting the browser down (the server adds its own saving time on top)
 
 
 def _compact(messages: list, keep_last: int = 2) -> None:
@@ -258,10 +270,12 @@ def run_case(
                     {"type": "text", "text": f"{first}{OBS_SEP}{browser.observe()}"},
                 ]},
             ]
+            result.startup_ms = round((time.time() - started) * 1000)
 
             finished = False
             nudged = False
             calls = 0
+            carry_model_ms, carry_retries, carry_retry_s = 0, 0, 0.0  # model time not yet charged to a step
             while len(result.steps) < max_steps and calls < max_calls and not finished:
                 # Pause sits before the cancel check, so Cancel still works on a paused run.
                 held = hold() if hold else 0.0
@@ -279,7 +293,12 @@ def run_case(
                         {"type": "text", "text": f"Current page:\n{browser.observe()}"},
                     ]})
                 _compact(messages)
+                asked_at = time.time()
                 reply = client.chat(messages, tools)
+                carry_model_ms += round((time.time() - asked_at) * 1000)
+                carry_retries += reply.attempts - 1
+                carry_retry_s += reply.retry_s
+                turn_tokens = reply.input_tokens  # charged to the first step of this turn only
                 calls += 1
                 result.input_tokens += reply.input_tokens
                 result.output_tokens += reply.output_tokens
@@ -339,6 +358,7 @@ def run_case(
                     # Decide before acting: the ids are rebuilt by the next observation. Card
                     # numbers must not reach the step log (database and report.json).
                     hide_text = tc.name == "type" and browser.is_sensitive(tc.args.get("element_id"))
+                    acted_at = time.time()
                     action_result = browser.execute(tc.name, tc.args)
                     if explore and not _on_site(browser.url, site_host):
                         action_result += (f"\nWARNING: this left the site under test ({_host(browser.url)}). "
@@ -350,9 +370,13 @@ def run_case(
                     if tc.name == "screenshot" or always_vision:
                         images.append((n, shot_b64, _mime(shot_path)))
 
+                    act_ms = round((time.time() - acted_at) * 1000)
                     logged_args = {**tc.args, "text": "(hidden: card field)"} if hide_text else dict(tc.args)
-                    step = Step(n, tc.name, logged_args, action_result, shot_path.name, thought)
+                    step = Step(n, tc.name, logged_args, action_result, shot_path.name, thought,
+                                model_ms=carry_model_ms, act_ms=act_ms, prompt_tokens=turn_tokens,
+                                retries=carry_retries, retry_s=round(carry_retry_s, 1))
                     thought = ""  # attach the reasoning to the first action of the turn only
+                    carry_model_ms, carry_retries, carry_retry_s, turn_tokens = 0, 0, 0.0, 0
                     result.steps.append(step)
                     if on_step:
                         on_step(step)
@@ -364,6 +388,7 @@ def run_case(
                         {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
                     ]})
 
+            result.finish_ms = carry_model_ms  # model time no step claimed: the finish call, bug-report turns at the end
             if not finished and not result.summary:
                 result.summary = (f"Step limit ({max_steps}) reached before the agent finished."
                                   if len(result.steps) >= max_steps else
@@ -378,6 +403,8 @@ def run_case(
             result.summary = result.error
         finally:
             result.events = list(browser.events)
+            loop_ended = time.time()
 
+    result.closing_ms = round((time.time() - loop_ended) * 1000)  # leaving the `with` closed the browser
     result.duration_s = max(0.0, round(time.time() - started - paused_s, 1))
     return result

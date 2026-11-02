@@ -142,6 +142,55 @@ class RunManagerTest(Base):
         self.assertEqual(self.store.get_run(run["id"])["status"], "error")
         self.assertIn("OPENROUTER_API_KEY", self.store.list_messages(self.chat["id"])[-1]["content"])
 
+    def test_step_timing_reaches_the_store_and_the_live_event(self):
+        def timed_run_case(case, art, client, on_step=None, **kw):
+            art = Path(art)
+            art.mkdir(parents=True, exist_ok=True)
+            on_step(Step(1, "click", {"element_id": 4}, "Clicked [4]", None, "", model_ms=3200, act_ms=1900,
+                         prompt_tokens=12400, retries=1, retry_s=3.0))
+            return CaseResult(case=case, model="fake", verdict="PASS", summary="ok", steps=[Step(1, "click", {}, "", None)])
+
+        self.runs.run_case_fn = timed_run_case
+        run = self.runs.submit(self.chat["id"], "explore", "look")
+        self.runs.wait_idle()
+        saved = self.store.list_steps(run["id"])[0]
+        self.assertEqual((saved["model_ms"], saved["act_ms"], saved["prompt_tokens"], saved["retries"],
+                          saved["retry_s"]), (3200, 1900, 12400, 1, 3.0))
+        live = next(e["data"] for e in self.runs._events[run["id"]] if e["type"] == "step")
+        self.assertEqual((live["model_ms"], live["prompt_tokens"]), (3200, 12400))
+
+    def test_run_level_time_outside_the_steps_is_saved_on_the_run(self):
+        def edges_run_case(case, art, client, on_step=None, **kw):
+            Path(art).mkdir(parents=True, exist_ok=True)
+            return CaseResult(case=case, model="fake", verdict="PASS", summary="ok", steps=[Step(1, "click", {}, "", None)],
+                              startup_ms=15000, finish_ms=6000, closing_ms=1000)
+
+        self.runs.run_case_fn = edges_run_case
+        run = self.runs.submit(self.chat["id"], "explore", "look")
+        self.runs.wait_idle()
+        saved = self.store.get_run(run["id"])
+        self.assertEqual((saved["startup_ms"], saved["finish_ms"]), (15000, 6000))
+        self.assertGreaterEqual(saved["closing_ms"], 1000)  # the browser's closing time plus the server's saving time
+
+    def test_a_slow_provider_is_announced_to_the_page_while_the_run_waits(self):
+        class Client:
+            on_retry = None
+
+        client = Client()
+
+        def retrying_run_case(case, art, client, on_step=None, **kw):
+            Path(art).mkdir(parents=True, exist_ok=True)
+            client.on_retry({"attempt": 2, "of": 4, "in_s": 8.0, "reason": "HTTP 429"})
+            return CaseResult(case=case, model="fake", verdict="PASS", summary="ok", steps=[Step(1, "click", {}, "", None)])
+
+        runs = RunManager(self.store, self.media, make_client=lambda: client, model_label="fake:model",
+                          run_case_fn=retrying_run_case)
+        self.addCleanup(runs.shutdown)
+        run = runs.submit(self.chat["id"], "explore", "look")
+        runs.wait_idle()
+        retry = next(e["data"] for e in runs._events[run["id"]] if e["type"] == "retry")
+        self.assertEqual(retry, {"attempt": 2, "of": 4, "in_s": 8.0, "reason": "HTTP 429"})
+
     def test_each_run_chooses_a_visible_or_hidden_browser(self):
         self.runs.submit(self.chat["id"], "explore", "watch me", headed=True)
         self.runs.submit(self.chat["id"], "explore", "hidden")

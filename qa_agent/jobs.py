@@ -257,6 +257,9 @@ class RunManager:
         self._publish(run_id, "status", {"status": "running"})
 
         client = self.make_client()  # raises LLMError if the key is missing; _loop reports it
+        if hasattr(client, "on_retry"):
+            # A slow or rate-limited provider looks like a hung run; tell the page what is happening.
+            client.on_retry = lambda info: self._publish(run_id, "retry", info)
         url_line = URL_RE.search(run["goal"]) if run["mode"] == "run" else None
         url = url_line.group(1) if url_line and "://" in url_line.group(1) else target["base_url"]
         case = TestCase(path=Path(f"run-{run_id}"), title=run["goal"].strip().splitlines()[0][:80],
@@ -268,7 +271,9 @@ class RunManager:
         def on_step(step):
             ref = self.media.put(run_id, art / step.screenshot) if step.screenshot else None
             saved = self.store.add_step(run_id, step.n, step.action, step.args, step.result,
-                                        thought=step.thought, screenshot=ref)
+                                        thought=step.thought, screenshot=ref, model_ms=step.model_ms,
+                                        act_ms=step.act_ms, prompt_tokens=step.prompt_tokens,
+                                        retries=step.retries, retry_s=step.retry_s)
             self._publish(run_id, "step", public_step(saved, self.media))
 
         def on_bug(bug):
@@ -283,6 +288,7 @@ class RunManager:
             should_stop=lambda: run_id in self._cancel, hold=lambda: self._hold_if_paused(run_id),
             browser_factory=self.browser_factory)
 
+        saving_started = time.time()  # bugs, report files and the final message are part of the run's wall time too
         if run["mode"] == "run":  # scripted runs report their bugs in `finish`, not as they go
             for bug in result.bugs:
                 on_bug(bug)
@@ -302,4 +308,6 @@ class RunManager:
         self._finish(run_id, status, reply,
                      verdict=None if cancelled else result.verdict, summary=result.summary,
                      error=result.error, input_tokens=result.input_tokens,
-                     output_tokens=result.output_tokens, run_dir=str(art))
+                     output_tokens=result.output_tokens, run_dir=str(art),
+                     startup_ms=result.startup_ms, finish_ms=result.finish_ms,
+                     closing_ms=result.closing_ms + round((time.time() - saving_started) * 1000))
