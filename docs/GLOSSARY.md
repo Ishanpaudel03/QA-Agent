@@ -74,3 +74,4 @@
 | **Structured output** | Making a model answer in a fixed shape you can check, here by giving it a tool whose arguments are the answer (line numbers of each case). | `SPLIT_TOOL` in `splitter.py` |
 | **Preamble (intro)** | Text before the first test case that applies to all of them ("run these on staging"). It is copied into every case when a list is split. | `split_cases()` in `splitter.py` |
 | **not_checked** | A list in the agent's `finish` of expected results it did not check. Anything in it rules out PASS. | `_trusted_verdict()` in `agent.py` |
+| **Connection limit (HTTP/1.1)** | A browser keeps at most 6 simultaneous connections to one host. Long-lived connections such as live event streams use them up, and every other request waits. | `RunCard.tsx` opens a stream only for the running run |

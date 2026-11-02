@@ -4,6 +4,30 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-02] Only the running run holds a live connection, and cancelling a queued run is instant
+
+**What we built:** A run card now opens its live event stream only while its run is executing. While any run is queued, the chat page checks back every 3 seconds, which is how a queued card learns that it started or was cancelled. On the server, cancelling a queued run finishes it immediately instead of waiting for its turn in the queue.
+
+**Why:** After splitting a pasted list into 10 runs, the page held 9 open streams at once (one per queued run). Browsers allow only 6 connections per host over plain HTTP, so every other request waited behind them: the Cancel button never reached the server (run 46 kept running), screenshots stayed blank, a finished run showed no verdict or tokens, and expanding it showed no steps. A real browser check showed 9 streams open and 44 other requests stuck.
+
+**How it works:** In `RunCard.tsx` the stream is opened when the run's status is running or paused, not queued, and a small effect copies the status from the chat reload for cards that hold no stream. `ChatView.tsx` polls while any run is queued. In `jobs.py`, `cancel()` and the worker's start of a run take the same lock, so a run is either cancelled in the queue or started, never both; the worker skips a run that is no longer queued. The cancel route now says whether the run is already cancelled (`cancelling: false`) or will stop after its current step.
+
+**Alternatives considered:**
+- One stream per chat instead of per run: the cleanest long-term design, but it changes the server's event model and every card; not needed to fix this.
+- Cap how many cards may stream: hides the problem for small queues and still breaks at 6.
+- HTTP/2, which lifts the 6-connection limit: our server (uvicorn) does not offer it without extra software.
+- Only fix the server side: the Cancel request would still never get through.
+
+**Trade-offs / limitations:** A queued card reacts to a start or a cancel from another tab within about 3 seconds, not instantly. Cancelling a running run still waits for its current step to end, and one step can take 20 seconds when the model or the site is slow. With a very long queue the page makes one extra reload every 3 seconds.
+
+**Key terms:** *Connection limit*: a browser opens at most 6 simultaneous connections to one host over HTTP/1.1. *Polling*: asking the server again every few seconds instead of waiting to be told.
+
+**Files touched:** `web/src/components/RunCard.tsx`, `web/src/components/ChatView.tsx`, `qa_agent/jobs.py`, `qa_agent/server.py`, `tests/test_server.py`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`
+
+**Interview line:** "A feature that created ten runs froze the UI because each queued run held a streaming connection and the browser caps connections at six, so I made only the running run stream, polled for the rest, and verified it in a real browser, not just in unit tests."
+
+---
+
 ## [2026-11-02] A pasted list of test cases becomes one run per case, and PASS means everything was checked
 
 **What we built:** In test-case mode in the web chat, a message that holds several test cases, in any format, is split into one run per case. Each case gets its own chat message, its own step budget and its own verdict, and they run one after another. Separately, the agent's `finish` now has a `not_checked` list, and a PASS that lists unchecked work becomes BLOCKED.

@@ -2,6 +2,8 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { api, type ConversationDetail, type RunMode, type Target } from "../api";
 import { RunCard } from "./RunCard";
 
+const QUEUE_POLL_MS = 3000;
+
 interface Props {
   detail: ConversationDetail;
   targets: Target[];
@@ -42,6 +44,15 @@ export function ChatView(props: Props) {
   useEffect(() => { toBottom(); }, [conversation.id, messages.length]);
 
   const runsById = new Map(runs.map((r) => [r.id, r]));
+
+  // Queued runs hold no live stream (see RunCard), so while any is waiting, check back every
+  // few seconds: that is how its card learns that it has started or was cancelled.
+  const waiting = runs.some((r) => r.status === "queued");
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setInterval(props.onReload, QUEUE_POLL_MS);
+    return () => clearInterval(timer);
+  }, [waiting, conversation.id]);
 
   async function remove() {
     await api.deleteConversation(conversation.id);

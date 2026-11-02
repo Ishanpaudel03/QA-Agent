@@ -127,10 +127,14 @@ class RunManager:
                 for t in texts or [text]]
 
     def cancel(self, run_id: int) -> bool:
-        run = self.store.get_run(run_id)
-        if not run or run["status"] not in ("queued", "running"):
-            return False
-        with self._cond:
+        """Stop a run. A queued run is finished right away; a running one stops after its current step."""
+        with self._cond:  # the worker takes the same lock to start a run, so it is cancelled in the queue or started, never both
+            run = self.store.get_run(run_id)
+            if not run or run["status"] not in ("queued", "running"):
+                return False
+            if run["status"] == "queued":
+                self._finish(run_id, "cancelled", "**Cancelled** before it started.")
+                return True  # the worker skips it when its turn comes
             self._cancel.add(run_id)  # the worker checks this between steps
             self._cond.notify_all()   # ...and a paused worker is asleep, so wake it
         return True
@@ -258,12 +262,11 @@ class RunManager:
         self._publish(run_id, "done", run)
 
     def _execute(self, run_id: int) -> None:
-        run = self.store.get_run(run_id)
-        if run is None:
-            return  # its chat was deleted while it waited
-        if run_id in self._cancel:
-            self._finish(run_id, "cancelled", "**Cancelled** before it started.")
-            return
+        with self._cond:  # see cancel(): the same lock decides who wins if both happen at once
+            run = self.store.get_run(run_id)
+            if run is None or run["status"] != "queued":
+                return  # its chat was deleted, or it was cancelled while it waited
+            self.store.update_run(run_id, status="running")
         conv = self.store.get_conversation(run["conversation_id"])
         target = self.store.get_target(conv["target_id"])
 
@@ -271,7 +274,6 @@ class RunManager:
         earlier = [r for r in self.store.list_runs(conv["id"]) if r["id"] != run_id and r["status"] == "done"]
         earlier_bugs = [b for b in self.store.list_bugs(conversation_id=conv["id"]) if b["source"] == "agent"]
 
-        self.store.update_run(run_id, status="running")
         self._publish(run_id, "status", {"status": "running"})
 
         client = self.make_client()  # raises LLMError if the key is missing; _loop reports it

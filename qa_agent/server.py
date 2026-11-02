@@ -258,6 +258,8 @@ def create_app(store: Store, media: LocalMedia, runs: RunManager, sessions_dir: 
         _get("Run", store.get_run(run_id))
         if not runs.cancel(run_id):
             raise HTTPException(409, "This run has already finished")
+        if store.get_run(run_id)["status"] == "cancelled":  # it was still queued: done already
+            return {"cancelling": False, "note": "Cancelled."}
         return {"cancelling": True, "note": "Stops after the current step."}
 
     @app.post("/api/runs/{run_id}/pause")

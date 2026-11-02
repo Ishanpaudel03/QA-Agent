@@ -20,11 +20,21 @@ export function RunCard({ run, onOpenImage, onActivity, onFinished }: Props) {
   const [pausing, setPausing] = useState(false); // Pause clicked; the run holds after its current step
   const [retryNote, setRetryNote] = useState(""); // the model is slow or rate-limited and the server is retrying
   const live = LIVE.includes(status);
+  // A card without a stream (queued, or after its run ended) learns of changes only from the chat
+  // reload: a queued run that was cancelled or has started, a run that has finished.
+  useEffect(() => {
+    setStatus((cur) => (cur === "queued" || !LIVE.includes(run.status) ? run.status : cur));
+  }, [run.status]);
+
+  // Only a run that is executing holds a stream. Every open stream uses one of the browser's
+  // 6 connections per host, so with many queued runs holding one each, Cancel, screenshots and
+  // reloads could no longer get through. A queued run has nothing to say yet anyway.
+  const streaming = run.status === "running" || run.status === "paused";
 
   // A live run: listen to the server's event feed. EventSource reconnects by itself
   // after a dropped connection and resumes from the last event id it saw.
   useEffect(() => {
-    if (!LIVE.includes(run.status)) return;
+    if (!streaming) return;
     const source = new EventSource(api.eventsUrl(run.id));
     source.addEventListener("status", (e) => {
       const next = JSON.parse((e as MessageEvent).data).status as RunStatus;
@@ -50,9 +60,9 @@ export function RunCard({ run, onOpenImage, onActivity, onFinished }: Props) {
       onFinished();
     });
     return () => source.close();
-    // Subscribe once per run. The callbacks are left out of the dependency list on
+    // Subscribe when the run starts executing. The callbacks are left out of the dependency list on
     // purpose: they change on every parent render and only trigger reloads there.
-  }, [run.id]);
+  }, [run.id, streaming]);
 
   // A finished run: load its steps only when someone opens it.
   useEffect(() => {
@@ -66,7 +76,8 @@ export function RunCard({ run, onOpenImage, onActivity, onFinished }: Props) {
   async function cancel() {
     setCancelling(true);
     try {
-      await api.cancel(run.id);
+      const r = await api.cancel(run.id);
+      if (!r.cancelling) onFinished(); // it was only queued, so it is already cancelled: just reload the chat
     } catch {
       setCancelling(false);
     }

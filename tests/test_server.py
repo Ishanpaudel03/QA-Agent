@@ -135,6 +135,32 @@ class RunManagerTest(Base):
         self.assertEqual((done["status"], done["verdict"]), ("cancelled", None))
         self.assertFalse(self.runs.cancel(run["id"]))  # already finished
 
+    def test_cancelling_a_queued_run_takes_effect_at_once(self):
+        # Run 1 is "in progress", so runs 2 and 3 wait in the queue.
+        fake_run_case.gate = threading.Event()
+        first = self.runs.submit(self.chat["id"], "explore", "first")
+        for _, ev in self.runs.follow(first["id"]):
+            if ev and ev["type"] == "step":
+                break
+        second = self.runs.submit(self.chat["id"], "explore", "second")
+        third = self.runs.submit(self.chat["id"], "explore", "third")
+
+        self.assertTrue(self.runs.cancel(third["id"]))
+        # Cancelled now, not when the worker eventually reaches it, and the run's stream ends.
+        self.assertEqual(self.store.get_run(third["id"])["status"], "cancelled")
+        self.assertEqual(self.store.get_run(second["id"])["status"], "queued")  # the others are untouched
+        self.assertEqual(self.store.get_run(first["id"])["status"], "running")
+        self.assertEqual([e["type"] for e in self.runs._events[third["id"]]][-1], "done")
+        self.assertFalse(self.runs.cancel(third["id"]))  # already finished
+
+        fake_run_case.gate.set()
+        self.runs.wait_idle()
+        self.assertEqual(self.store.get_run(second["id"])["status"], "done")
+        self.assertEqual(self.store.get_run(third["id"])["status"], "cancelled")  # the worker skipped it
+        self.assertEqual(len(fake_run_case.briefs), 2)  # the agent never ran for the third
+        replies = [m for m in self.store.list_messages(self.chat["id"]) if m["run_id"] == third["id"]]
+        self.assertEqual([m["content"] for m in replies], ["**Cancelled** before it started."])  # said once
+
     def test_a_crashing_run_is_reported_not_fatal(self):
         self.runs.make_client = lambda: (_ for _ in ()).throw(RuntimeError("OPENROUTER_API_KEY is not set"))
         run = self.runs.submit(self.chat["id"], "explore", "x")
@@ -434,6 +460,21 @@ class ApiTest(Base):
         self.assertEqual(r.json()["logged_in"], True)
         self.assertNotIn("session_path", r.json())
         self.assertEqual(self.logins, ["https://demo.example.com"])
+
+    def test_cancel_route_says_whether_the_run_is_already_cancelled(self):
+        fake_run_case.gate = threading.Event()
+        first = self.runs.submit(self.chat["id"], "explore", "first")
+        for _, ev in self.runs.follow(first["id"]):
+            if ev and ev["type"] == "step":
+                break
+        queued = self.runs.submit(self.chat["id"], "explore", "second")
+        # A queued run is done at once; a running one only "stops after the current step".
+        self.assertEqual(self.api.post(f"/api/runs/{queued['id']}/cancel").json()["cancelling"], False)
+        self.assertEqual(self.api.get(f"/api/runs/{queued['id']}").json()["run"]["status"], "cancelled")
+        self.assertEqual(self.api.post(f"/api/runs/{first['id']}/cancel").json()["cancelling"], True)
+        self.assertEqual(self.api.post(f"/api/runs/{queued['id']}/cancel").status_code, 409)
+        fake_run_case.gate.set()
+        self.runs.wait_idle()
 
     def test_chat_flow_end_to_end(self):
         r = self.api.post(f"/api/conversations/{self.chat['id']}/messages",
