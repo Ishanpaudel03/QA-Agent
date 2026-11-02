@@ -201,16 +201,23 @@ def create_app(store: Store, media: LocalMedia, runs: RunManager, sessions_dir: 
 
     @app.post("/api/conversations/{conversation_id}/messages", status_code=201)
     def send_message(conversation_id: int, body: MessageIn):
-        """Save your message and start a run for it. Watch it at /api/runs/{id}/events."""
+        """Save your message and start a run for it (one run per test case if it holds several).
+        Watch a run at /api/runs/{id}/events."""
         conv = _get("Conversation", store.get_conversation(conversation_id))
         if conv["title"] == "New chat":
             # The first line becomes the title; a test case starts with a Markdown "# Title".
             title = body.text.strip().splitlines()[0].lstrip("# ").strip() or "Untitled chat"
             store.rename_conversation(conversation_id, title[:60])
-        run = runs.submit(conversation_id, body.mode, body.text, headed=body.show_browser,
-                          max_steps=body.max_steps)
-        message = store.add_message(conversation_id, "user", body.text, run_id=run["id"])
-        return {"message": message, "run": run}
+        placed = runs.submit_cases(conversation_id, body.mode, body.text, headed=body.show_browser,
+                                   max_steps=body.max_steps)
+        if len(placed) > 1:
+            store.add_message(conversation_id, "agent",
+                              f"Found {len(placed)} test cases. Running them one after another, each with its "
+                              f"own verdict and up to {placed[0][0]['max_steps']} steps.")
+        messages = [store.add_message(conversation_id, "user", text, run_id=run["id"]) for run, text in placed]
+        runs_started = [run for run, _ in placed]
+        # `message` and `run` are the first case, as when a send always made exactly one run.
+        return {"message": messages[0], "run": runs_started[0], "messages": messages, "runs": runs_started}
 
     @app.get("/api/conversations/{conversation_id}/bugs")
     def conversation_bugs(conversation_id: int, severity: Optional[str] = None):

@@ -22,9 +22,10 @@ from typing import Callable, Iterator, Optional
 from .agent import CaseResult, run_case
 from .browser import Browser
 from .cases import URL_RE, TestCase
-from .llm import LLMClient
+from .llm import LLMClient, LLMError
 from .media import LocalMedia
 from .report import ICON, collect_bugs, write_case_report
+from .splitter import split_cases
 from .store import Store, _now
 
 MAX_PREVIOUS_BUGS = 30      # bug titles passed to a follow-up run; bounds the prompt size
@@ -107,6 +108,23 @@ class RunManager:
                 del self._events[old]
         self._queue.put(run["id"])
         return run
+
+    def submit_cases(self, conversation_id: int, mode: str, text: str, headed: Optional[bool] = None,
+                     max_steps: Optional[int] = None) -> list[tuple[dict, str]]:
+        """Queue one run per test case in `text`, as (run, the text of that case).
+
+        Several pasted cases in one run would share one step budget and one verdict, and the agent
+        would test the first and stop. Anything we can't split with confidence stays one run, as
+        before; explore mode never splits, because a focus text may legitimately be long.
+        """
+        texts = None
+        if mode == "run":
+            try:
+                texts = split_cases(text, self.make_client())
+            except LLMError:
+                texts = None  # no key, or the provider is down: the run itself reports that in the usual way
+        return [(self.submit(conversation_id, mode, t, headed=headed, max_steps=max_steps), t)
+                for t in texts or [text]]
 
     def cancel(self, run_id: int) -> bool:
         run = self.store.get_run(run_id)

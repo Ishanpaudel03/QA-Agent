@@ -71,3 +71,6 @@
 | **Reasoning tokens** | The model's hidden thinking before it answers. Billed as output when written and as input again whenever it is sent back in the history. | `REASONING_KEYS` in `agent.py` |
 | **Settle** | Waiting until the page has finished reacting to an action (requests done, no more changes, no spinners) before reading it. It has a fixed minimum of about 1.4 seconds, which dominates fast runs. | `Browser._settle()` in `browser.py` |
 | **Batch (of actions)** | Several actions the model sends in one reply, such as typing into the fields of a form. The model reads the page once, after the last one, so only the last needs the full settle. | `run_case()` in `agent.py`, `Browser.execute(quick=True)` |
+| **Structured output** | Making a model answer in a fixed shape you can check, here by giving it a tool whose arguments are the answer (line numbers of each case). | `SPLIT_TOOL` in `splitter.py` |
+| **Preamble (intro)** | Text before the first test case that applies to all of them ("run these on staging"). It is copied into every case when a list is split. | `split_cases()` in `splitter.py` |
+| **not_checked** | A list in the agent's `finish` of expected results it did not check. Anything in it rules out PASS. | `_trusted_verdict()` in `agent.py` |

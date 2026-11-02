@@ -4,6 +4,30 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-02] A pasted list of test cases becomes one run per case, and PASS means everything was checked
+
+**What we built:** In test-case mode in the web chat, a message that holds several test cases, in any format, is split into one run per case. Each case gets its own chat message, its own step budget and its own verdict, and they run one after another. Separately, the agent's `finish` now has a `not_checked` list, and a PASS that lists unchecked work becomes BLOCKED.
+
+**Why:** In run 42 you pasted ten cases. The whole text was handed to the agent as one test case, so it tested the first, used 79 of its 80 steps on it and reported PASS. Nine cases never ran and nothing said so.
+
+**How it works:** `split_cases()` in `splitter.py` sends the text with line numbers to the model and asks only for where each case starts and ends. The code then cuts the original text at those lines, so the model cannot reword or drop anything. Lines before the first case are shared context and are copied into every case. If the answer is doubtful (ranges overlap or fall outside the text, text is left over between cases, fewer than 2 or more than 12 cases, no answer, provider error), nothing is split and the message runs as one case, as before. `not_checked` is the second net, for texts the splitter could not split: the model says what it skipped, and `_trusted_verdict()` in `agent.py` refuses PASS in that case. It also turns a PASS with a failed check into FAIL.
+
+**Alternatives considered:**
+- A hand-written splitter with patterns: free and fast, but it only knows the formats we thought of, and your cases come in any format.
+- Let the model rewrite each case as text: it could paraphrase or drop a line. Line numbers can be checked.
+- One run with a verdict per case: one case already needs about 80 steps, and a dead end in case 2 would cost the other eight.
+- Reject a message with several cases: pushes the splitting onto you.
+
+**Trade-offs / limitations:** The split costs one short model call, about 3.6 seconds on your 10-case paste (short texts skip it). A model can still draw a boundary in the wrong place inside a valid range; the case title on each run makes that visible. Ten cases mean ten full runs (run 42 used about 820k input tokens), so there is a cap of 12 per message. `not_checked` relies on the model being honest. Cases that need an inbox or an activity log cannot be proven in a browser, and end BLOCKED with the reason.
+
+**Key terms:** *Structured output*: making a model answer in a fixed shape, here by giving it a tool whose arguments are the answer. *Intro (preamble)*: text before the first case that applies to all of them.
+
+**Files touched:** `qa_agent/splitter.py`, `qa_agent/jobs.py`, `qa_agent/server.py`, `qa_agent/agent.py`, `tests/test_splitter.py`, `tests/test_server.py`, `tests/test_agent.py`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`
+
+**Interview line:** "A pasted list of ten cases ran as one test and came back PASS after the first, so I had a model locate the cases by line number and cut the original text itself, so it can't rewrite a test, and I made PASS impossible when the agent admits it skipped something."
+
+---
+
 ## [2026-11-01] In a batch of actions, only the last one waits for the page and reads it
 
 **What we built:** When the model sends several actions in one reply, typically typing into the fields of a form, the plain `type` actions before the last one wait only 0.25 seconds and send no page snapshot. Only the last action of the reply waits for the page to settle and reports the page. The prompts now tell the model it may batch field-filling this way, and never across a click or navigation.

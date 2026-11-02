@@ -121,6 +121,37 @@ class AgentLoopTest(unittest.TestCase):
         self.assertEqual(error_msg["role"], "tool")
         self.assertIn("not valid JSON", error_msg["content"])
 
+    def finish_with(self, **fields):
+        r, _ = self.run_fake([lambda m: call("click", {"element_id": 1}),
+                              lambda m: call("finish", {**FINISH_PASS, **fields})])
+        return r
+
+    def test_pass_with_unchecked_cases_becomes_blocked(self):
+        # Run 42: ten cases pasted, one tested, verdict PASS.
+        r = self.finish_with(summary="Tested the shipping-exempt case.",
+                             not_checked=["Manual shipping amount split", "Payment over due amount"])
+        self.assertEqual(r.verdict, "BLOCKED")
+        self.assertTrue(r.summary.startswith("Not run: Manual shipping amount split; Payment over due amount."))
+        self.assertIn("Tested the shipping-exempt case.", r.summary)  # what it did do stays visible
+
+    def test_a_failure_with_unchecked_cases_stays_a_failure_and_names_them(self):
+        r = self.finish_with(verdict="FAIL", summary="Total is wrong.", not_checked=["Email"])
+        self.assertEqual(r.verdict, "FAIL")
+        self.assertEqual(r.summary, "Total is wrong. Not checked: Email.")
+
+    def test_pass_with_a_failed_check_becomes_fail(self):
+        r = self.finish_with(checks=[
+            {"expected": "total is $20.00", "actual": "$21.00", "passed": False, "evidence": "Total: $21.00"},
+            {"expected": "cart shows 1", "actual": "1", "passed": True, "evidence": "Cart (1)"}])
+        self.assertEqual(r.verdict, "FAIL")
+        self.assertIn("total is $20.00", r.summary)
+        self.assertNotIn("cart shows 1", r.summary)
+
+    def test_an_honest_pass_is_left_alone(self):
+        r = self.finish_with(summary="All good.", not_checked=[" ", ""],
+                             checks=[{"expected": "a", "actual": "a", "passed": True, "evidence": "a"}])
+        self.assertEqual((r.verdict, r.summary), ("PASS", "All good."))
+
     def test_gives_up_when_model_keeps_sending_garbage(self):
         r, _ = self.run_fake([lambda m: call("click", None, raw="{")] * 20, max_steps=5)
         self.assertEqual(r.verdict, "BLOCKED")

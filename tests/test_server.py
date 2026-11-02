@@ -318,6 +318,97 @@ class PauseTest(Base):
         self.assertNotIn("paused", self.statuses(run["id"]))
 
 
+def _split_answer(cases):
+    from qa_agent.llm import Reply, ToolCall
+    tc = ToolCall(id="1", name="report_cases", args={"cases": cases}, raw_args="{}")
+    return Reply(text="", tool_calls=[tc], message={"role": "assistant", "content": ""})
+
+
+class SplitModel:
+    """Stands in for the model that finds the cases in a pasted list."""
+    provider, model = "fake", "scripted"
+
+    def __init__(self, cases):
+        self.cases, self.calls = cases, 0
+
+    def chat(self, messages, tools, max_tokens=8192):
+        self.calls += 1
+        return _split_answer(self.cases)
+
+
+PASTED = "\n".join([
+    "Test cases for the reseller portal. Run them on staging; where the screens did not change, treat them as regression.",
+    "Login works - Steps: sign in with the QA account. Expected: the dashboard is shown.",
+    "Logout works - Steps: click Logout. Expected: the login page is shown.",
+])
+TWO_CASES = [{"title": "Login works", "first_line": 2, "last_line": 2},
+             {"title": "Logout works", "first_line": 3, "last_line": 3}]
+
+
+@unittest.skipIf(TestClient is None, "fastapi/httpx not installed")
+class SplitSendTest(Base):
+    """A pasted list of cases in test-case mode becomes one run, one message and one verdict per case."""
+
+    def setUp(self):
+        super().setUp()
+        self.model = SplitModel(TWO_CASES)
+        self.runs.make_client = lambda: self.model
+        app = create_app(self.store, self.media, self.runs, Path(self.tmp.name) / "sessions",
+                         login_fn=lambda *a: True, key_env="QA_TEST_KEY_NOT_SET")
+        self.api = TestClient(app, base_url="http://localhost")
+
+    def send(self, text, mode="run", **extra):
+        return self.api.post(f"/api/conversations/{self.chat['id']}/messages",
+                             json={"text": text, "mode": mode, **extra})
+
+    def test_a_list_of_cases_becomes_one_run_per_case(self):
+        self.assertGreater(len(PASTED), 200)
+        r = self.send(PASTED, max_steps=60)
+        self.assertEqual(r.status_code, 201)
+        body = r.json()
+        self.assertEqual(len(body["runs"]), 2)
+        self.assertEqual(body["run"]["id"], body["runs"][0]["id"])   # the first case, as before
+        self.assertEqual([m["run_id"] for m in body["messages"]], [x["id"] for x in body["runs"]])
+        self.assertEqual({x["max_steps"] for x in body["runs"]}, {60})  # every case gets the full budget
+        self.assertTrue(body["messages"][1]["content"].startswith("Case 2 of 2: Logout works"))
+        self.runs.wait_idle()
+
+        chat = self.api.get(f"/api/conversations/{self.chat['id']}").json()
+        notice = [m for m in chat["messages"] if m["role"] == "agent" and m["run_id"] is None]
+        self.assertEqual(len(notice), 1)
+        self.assertIn("Found 2 test cases", notice[0]["content"])
+        self.assertEqual([r["status"] for r in chat["runs"]], ["done", "done"])  # each run finished on its own
+        # The agent saw only its own case, plus the shared intro.
+        self.assertIn("Logout works - Steps", fake_run_case.briefs[1])
+        self.assertNotIn("Login works - Steps", fake_run_case.briefs[1])
+        self.assertIn("Run them on staging", fake_run_case.briefs[1])
+
+    def test_one_case_stays_one_run_as_before(self):
+        self.model.cases = [{"title": "Everything", "first_line": 2, "last_line": 3}]
+        body = self.send(PASTED).json()
+        self.assertEqual(len(body["runs"]), 1)
+        self.assertEqual(body["messages"][0]["content"], PASTED)  # the user's text untouched
+        self.runs.wait_idle()
+        self.assertEqual([m["role"] for m in self.api.get(f"/api/conversations/{self.chat['id']}").json()["messages"]],
+                         ["user", "agent"])
+
+    def test_explore_mode_never_splits(self):
+        body = self.send(PASTED, mode="explore").json()
+        self.assertEqual(len(body["runs"]), 1)
+        self.assertEqual(self.model.calls, 0)
+        self.runs.wait_idle()
+
+    def test_a_missing_key_still_makes_one_run_that_reports_it(self):
+        from qa_agent.llm import LLMError
+
+        def no_key():
+            raise LLMError("OPENROUTER_API_KEY is not set")
+
+        self.runs.make_client = no_key
+        self.assertEqual(len(self.send(PASTED).json()["runs"]), 1)
+        self.runs.wait_idle()
+
+
 @unittest.skipIf(TestClient is None, "fastapi/httpx not installed")
 class ApiTest(Base):
     def setUp(self):

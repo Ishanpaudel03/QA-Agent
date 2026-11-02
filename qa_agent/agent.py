@@ -48,7 +48,7 @@ How you judge:
 - Also report anything wrong you notice along the way that the test did not ask about: console errors, JS exceptions, HTTP 4xx/5xx, broken text, unexpected dialogs. Put these in `bugs` even if the verdict is PASS.
 
 Verdicts:
-- PASS: every expected result was observed, with evidence.
+- PASS: every expected result in the text was observed, with evidence. If the text holds more than one test case or expected result and you did not check them all, list the unchecked ones in `not_checked`: the verdict cannot then be PASS.
 - FAIL: the application behaved differently from at least one expected result.
 - BLOCKED: the test could not be completed (site unreachable, a step before the checks was impossible, wrong credentials, ambiguous test case).
 
@@ -93,6 +93,9 @@ TOOLS = [
                  "passed": {"type": "boolean"},
                  "evidence": {"type": "string", "description": "Exact quoted text, element state, URL or event."}},
              "required": ["expected", "actual", "passed", "evidence"]}},
+         "not_checked": {"type": "array", "items": {"type": "string"},
+                         "description": "Expected results or whole test cases in the text that you did NOT check. "
+                                        "Empty if you checked everything. Anything listed here rules out PASS."},
          "bugs": {"type": "array", "items": {
              "type": "object", "properties": {
                  "title": {"type": "string"},
@@ -207,6 +210,21 @@ class CaseResult:
     startup_ms: int = 0   # launching the browser and opening the first page
     finish_ms: int = 0    # the model's last turn(s) that produced no step (the verdict, in practice)
     closing_ms: int = 0   # shutting the browser down (the server adds its own saving time on top)
+
+
+def _trusted_verdict(verdict: str, summary: str, checks: list, not_checked) -> tuple[str, str]:
+    """The model's verdict, unless its own report contradicts it. PASS must mean everything was checked and
+    passed: in run 42 the agent tested one of ten pasted cases and still said PASS."""
+    skipped = [str(s).strip() for s in not_checked or [] if str(s).strip()] if isinstance(not_checked, list) else []
+    if skipped:
+        note = "Not checked: " + "; ".join(skipped) + "."
+        if verdict == "PASS":
+            return "BLOCKED", f"Not run: {'; '.join(skipped)}. {summary}".strip()
+        summary = f"{summary} {note}".strip()
+    failed = [str(c.get("expected", "")) for c in checks if isinstance(c, dict) and c.get("passed") is False]
+    if verdict == "PASS" and failed:
+        return "FAIL", f"Changed from PASS to FAIL because a check did not pass: {'; '.join(failed)}. {summary}".strip()
+    return verdict, summary
 
 
 # Models that "think" before answering return that thinking in extra fields of the reply. We keep the
@@ -350,9 +368,11 @@ def run_case(
                             result.verdict = ("BLOCKED" if tc.args.get("blocked")
                                               else "FAIL" if result.bugs else "PASS")
                         else:
-                            result.verdict = tc.args.get("verdict", "BLOCKED")
                             result.checks = tc.args.get("checks", [])
                             result.bugs = tc.args.get("bugs", [])
+                            result.verdict, result.summary = _trusted_verdict(
+                                tc.args.get("verdict", "BLOCKED"), result.summary, result.checks,
+                                tc.args.get("not_checked"))
                         finished = True
                         break
 
