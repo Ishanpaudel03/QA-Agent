@@ -41,9 +41,24 @@ export function ChatView(props: Props) {
   // Block body on both, so neither ever returns a value: React calls an effect's
   // return as its cleanup, and would crash if that value isn't a function. (Browser
   // extensions can make scrollTo return a non-undefined value.)
-  useEffect(() => { toBottom(); }, [conversation.id, messages.length]);
+  // A new message scrolls down only if you were already at the bottom, or it is yours (you just
+  // sent or re-ran something). Otherwise the agent's reply, e.g. after Cancel, would pull you away
+  // from the step you were reading. `stuck` is measured on scroll, before the new message grows the page.
+  const stuck = useRef(true);
+  const lastConversation = useRef(conversation.id);
+  useEffect(() => {
+    const switched = lastConversation.current !== conversation.id;
+    lastConversation.current = conversation.id;
+    if (switched || stuck.current || messages[messages.length - 1]?.role === "user") toBottom();
+  }, [conversation.id, messages.length]);
 
   const runsById = new Map(runs.map((r) => [r.id, r]));
+
+  // An agent reply is shown right under its own run's card, not at the end of the chat. With a list of
+  // cases queued, the replies would otherwise arrive in finishing order, far from the card they belong to.
+  const askedRuns = new Set(messages.filter((m) => m.role === "user" && m.run_id).map((m) => m.run_id));
+  const isReply = (m: { role: string; run_id: number | null }) => m.role === "agent" && m.run_id != null && askedRuns.has(m.run_id);
+  const replyOf = new Map(messages.filter(isReply).map((m) => [m.run_id, m]));
 
   // Queued runs hold no live stream (see RunCard), so while any is waiting, check back every
   // few seconds: that is how its card learns that it has started or was cancelled.
@@ -107,7 +122,7 @@ export function ChatView(props: Props) {
         </div>
       </header>
 
-      <div className="messages" ref={scroller}>
+      <div className="messages" ref={scroller} onScroll={() => { stuck.current = nearBottom(); }}>
         {messages.length === 0 && (
           <div className="empty-chat">
             <h2>What should the agent test on {target.name}?</h2>
@@ -115,8 +130,9 @@ export function ChatView(props: Props) {
             <p><b>Test case</b>: write steps and expected results; each expected result becomes a check with evidence.</p>
           </div>
         )}
-        {messages.map((m) => {
+        {messages.filter((m) => !isReply(m)).map((m) => {
           const run = m.role === "user" && m.run_id ? runsById.get(m.run_id) : undefined;
+          const reply = run ? replyOf.get(run.id) : undefined;
           return (
             <Fragment key={m.id}>
               <div className={`msg ${m.role}`}>
@@ -135,6 +151,12 @@ export function ChatView(props: Props) {
                   }}
                   onFinished={props.onReload}
                 />
+              )}
+              {reply && (
+                <div className="msg agent">
+                  <div className="bubble"><RichText text={reply.content} /></div>
+                  <time>{new Date(reply.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
+                </div>
               )}
             </Fragment>
           );

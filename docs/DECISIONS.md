@@ -4,6 +4,26 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-02] Replies sit under their run card, and a new message no longer forces the chat to the bottom
+
+**What we built:** In the chat page, an agent reply is shown directly under the card of the run it belongs to. A new message scrolls the chat down only if you were already at the bottom, or the message is yours.
+
+**Why:** With a pasted list, all case messages are saved at once and each reply is saved when its run ends, so replies landed at the very bottom, far from their cards. Separately, the "Cancelled" reply added a message, and the page always jumped to the bottom on a new message, pulling you away from the steps you were reading.
+
+**Alternatives considered:**
+- Reorder messages on the server: the stored order is the real timeline, so the page should decide how to show it.
+- Put the reply inside the run card: a bigger change to the card, not needed to fix the placement.
+
+**Trade-offs / limitations:** A reply can now appear mid-chat while you are at the bottom watching a later run, so you won't see it until you scroll up.
+
+**Key terms:** none new.
+
+**Files touched:** `web/src/components/ChatView.tsx`, `docs/DECISIONS.md`
+
+**Interview line:** The data already linked each reply to its run, so I fixed the display order in the UI instead of changing what the server stores.
+
+---
+
 ## [2026-11-02] Run again as a test case splits a list that was explored whole
 
 **What we built:** "Run again" as a test case now goes through the same splitter as a normal send. A pasted list that was first run whole in explore mode becomes one queued run per case. A text that already starts with "Case n of N:" is not split again.
