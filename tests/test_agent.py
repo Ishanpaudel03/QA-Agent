@@ -10,7 +10,7 @@ import time
 import unittest
 from pathlib import Path
 
-from qa_agent.agent import OBS_SEP, _compact, _on_site, run_case
+from qa_agent.agent import OBS_SEP, REASONING_KEYS, _compact, _on_site, run_case
 from qa_agent.cases import TestCase, collect_cases
 from qa_agent.llm import Reply, ToolCall
 
@@ -283,6 +283,34 @@ class ExploreModeTest(unittest.TestCase):
 
 
 class CompactTest(unittest.TestCase):
+    def test_old_replies_lose_their_hidden_reasoning_but_keep_what_they_said_and_did(self):
+        def reply(n):
+            return {"role": "assistant", "content": f"thought {n}", "tool_calls": [{"id": f"c{n}"}],
+                    "reasoning": f"long hidden reasoning {n}", "reasoning_details": [{"text": f"enc {n}"}],
+                    "reasoning_content": f"more {n}"}
+
+        msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "go"},
+                reply(1), {"role": "tool", "tool_call_id": "c1", "content": "a"},
+                reply(2), {"role": "tool", "tool_call_id": "c2", "content": "b"},
+                reply(3), {"role": "tool", "tool_call_id": "c3", "content": "c"},
+                reply(4), {"role": "tool", "tool_call_id": "c4", "content": "d"}]
+        _compact(msgs)
+        for old in (msgs[2], msgs[4]):  # replies 1 and 2 are older than the last two
+            self.assertFalse(set(REASONING_KEYS) & set(old), old)
+            self.assertEqual(old["tool_calls"], [{"id": old["tool_calls"][0]["id"]}])  # actions are kept
+            self.assertTrue(old["content"].startswith("thought"))                      # and the visible thought
+        for recent in (msgs[6], msgs[8]):  # replies 3 and 4 keep everything
+            self.assertTrue(set(REASONING_KEYS) <= set(recent))
+
+    def test_compacting_twice_changes_nothing_more(self):
+        msgs = [{"role": "user", "content": "go"}] + [
+            m for n in range(4) for m in ({"role": "assistant", "content": "x", "reasoning": "r"},
+                                          {"role": "tool", "tool_call_id": str(n), "content": "ok"})]
+        _compact(msgs)
+        once = [dict(m) for m in msgs]
+        _compact(msgs)
+        self.assertEqual(msgs, once)
+
     def test_trims_old_observations_and_images_but_keeps_recent_turns(self):
         msgs = [
             {"role": "system", "content": "sys"},

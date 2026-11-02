@@ -207,17 +207,28 @@ class CaseResult:
     closing_ms: int = 0   # shutting the browser down (the server adds its own saving time on top)
 
 
+# Models that "think" before answering return that thinking in extra fields of the reply. We keep the
+# reply as received so the next call sees it, but old thinking only costs tokens: it is billed as input
+# on every later call. A probe against our model showed these fields exist and are counted.
+REASONING_KEYS = ("reasoning", "reasoning_content", "reasoning_details")
+
+
 def _compact(messages: list, keep_last: int = 2) -> None:
-    """Drop page observations and images from older turns to keep the context small.
+    """Drop page observations, images and old thinking from older turns to keep the context small.
 
     Each tool result is "action result" + OBS_SEP + observation. Old turns keep
     only the action result, so the agent still remembers what it did. The
-    messages after the last `keep_last` assistant replies are left untouched.
+    messages after the last `keep_last` assistant replies are left untouched, so
+    the model keeps its immediate train of thought; older replies keep what they
+    said and did (content, tool calls) but lose their hidden reasoning.
     """
     assistant_idx = [i for i, m in enumerate(messages) if m["role"] == "assistant"]
     if len(assistant_idx) < keep_last:
         return
     for m in messages[:assistant_idx[-keep_last]]:
+        if m["role"] == "assistant":
+            for key in REASONING_KEYS:
+                m.pop(key, None)
         content = m.get("content")
         if m["role"] == "tool" and isinstance(content, str) and OBS_SEP in content:
             m["content"] = content.split(OBS_SEP, 1)[0] + "\n\n[old observation trimmed]"

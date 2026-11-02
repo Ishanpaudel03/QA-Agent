@@ -4,6 +4,29 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-01] Old model reasoning is no longer re-sent on every call
+
+**What we built:** When the history is compacted, replies older than the last two lose their hidden reasoning fields (`reasoning`, `reasoning_content`, `reasoning_details`). They keep what they said and did. The last two replies stay whole so the model keeps its immediate train of thought.
+
+**Why:** The input tokens of your 19 long runs fit `7,162 + 0.80 × (output tokens per step × steps ÷ 2)` per step with R² 0.77, which says output is being re-sent. A probe against the real model confirmed the mechanism: the reply carries reasoning (78 of 91 completion tokens), the provider counts re-sent reasoning as input (518 prompt tokens with it, 481 without), and the model answers fine without it.
+
+**How it works:** `_compact` in `agent.py`, which already trims old page observations and screenshots the same way, now also drops those keys from old assistant messages. No per-provider setting, because the rule is "recent turns whole, older turns trimmed".
+
+**Alternatives considered:**
+- Strip reasoning from every reply, including the newest: simpler, but some providers expect the latest reasoning back during a tool-calling loop.
+- A per-provider switch: more code, and the same rule is fine everywhere we know of.
+- Do nothing: in runs 36 and 37 about 70 to 75 percent of input tokens were re-sent reasoning.
+
+**Trade-offs / limitations:** The saving depends on how much the model thinks per step. In a tiny real A/B (8 steps, about 80 tokens per step) the growth was +79 vs +101 tokens per call, so it barely shows there. The estimate for a run like 39 is about 35 percent fewer input tokens, and much more for runs like 36. That is a prediction from the regression and has not been measured on a real run yet. To check: the `tokens` figure on each step should stop climbing as steps pass.
+
+**Key terms:** *Reasoning tokens*: the model's hidden thinking, billed as output when written and as input whenever it is sent back.
+
+**Files touched:** `qa_agent/agent.py`, `tests/test_agent.py`, `docs/DECISIONS.md`
+
+**Interview line:** "Token usage tracked the model's own output, so I probed the API, found its hidden reasoning was being re-billed as input on every call, and trimmed it from old turns the same way we trim old page snapshots."
+
+---
+
 ## [2026-11-01] Runs also time browser start-up, the final answer and wrap-up
 
 **What we built:** Each run now records `startup_ms` (launching the browser and opening the first page), `finish_ms` (the model's last turn, which writes the verdict) and `closing_ms` (closing the browser plus the server saving bugs and the report). The run card header shows `setup` and `wrap-up`.
