@@ -4,6 +4,27 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-03] Measure before speeding up: shorter action timeout and a split of the startup time
+
+**What we built:** Clicks, typing and hovers now give up on a blocked element after 2 s instead of 5 s. Each run now records how its startup splits into starting Chrome and loading the first page (migration 7), and the run card shows it.
+
+**Why:** "Model calls take 10 s" was not what the data said. Over 733 steps the median model call was 1.5 s; the 10 s+ calls (29 of 733) came in bad periods of the provider. A probe of 15 calls per variant also showed that OpenRouter's `provider.sort = latency` and `reasoning.enabled = false` gave no speed-up (the second even switched provider once), so neither was added. The real costs were elsewhere: 16 clicks waited the full 5 s on a disabled or covered element (81 s in total), and every run spends 11-24 s on startup. Measured on the staging site: starting Chrome takes 0.3 s, loading the first page 14-17 s (about 10 s of it waiting for the network to go quiet, with 187 requests including analytics).
+
+**Alternatives considered:**
+- Provider sort / turning reasoning off: tested, no gain, so not added.
+- A 30 s model timeout with retry: could double the cost of calls that time out and may land on the same slow provider; left out until the provider is recorded per step.
+- Skipping the settle wait after typing: the typed text often triggers search results the agent must read, so the full wait stays.
+
+**Trade-offs / limitations:** An element that really needs 3 s to become enabled is now reported as blocked after 2 s; the agent can wait and retry. The saving is small (about 3 % of page-action time). The first-page wait is mostly the site itself loading; whether a warm browser cache or a shared browser across queued cases would cut it is untested (my one cache test was invalid) and needs its own discussion because it touches isolation.
+
+**Key terms:** *Startup split*, *Network idle* (see glossary).
+
+**Files touched:** `qa_agent/browser.py`, `qa_agent/agent.py`, `qa_agent/store.py`, `qa_agent/jobs.py`, `web/src/api.ts`, `web/src/components/RunCard.tsx`, `tests/test_agent.py`, `tests/test_store.py`, `tests/test_browser_errors.py`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`
+
+**Interview line:** I measured first: the model was fast and the time was in page waits and startup, so I added timing that shows where each run's time goes instead of tuning the model blindly.
+
+---
+
 ## [2026-11-02] Replies sit under their run card, and a new message no longer forces the chat to the bottom
 
 **What we built:** In the chat page, an agent reply is shown directly under the card of the run it belongs to. A new message scrolls the chat down only if you were already at the bottom, or the message is yours.

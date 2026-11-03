@@ -208,6 +208,8 @@ class CaseResult:
     error: str | None = None
     # Time outside the steps, so that startup + steps + finish + closing add up to the run's real time:
     startup_ms: int = 0   # launching the browser and opening the first page
+    launch_ms: int = 0    # ...of which starting Chrome and the first tab
+    first_page_ms: int = 0  # ...of which loading the start URL and waiting for it to settle (the rest: reading it)
     finish_ms: int = 0    # the model's last turn(s) that produced no step (the verdict, in practice)
     closing_ms: int = 0   # shutting the browser down (the server adds its own saving time on top)
 
@@ -289,8 +291,11 @@ def run_case(
     site_host = _host(case.url)
 
     with browser_factory(artifacts_dir, headless=headless, session=session) as browser:
+        launched = time.time()
+        result.launch_ms = round((launched - started) * 1000)
         try:
             first = browser.execute("navigate", {"url": case.url})
+            result.first_page_ms = round((time.time() - launched) * 1000)
             intro = (f"Explore this web application and find bugs. You have {max_steps} actions.\n\n"
                      f"<focus>\n{case.body}\n</focus>" if explore else
                      f"Run this test case.\n\n<test_case>\n{case.body}\n</test_case>")

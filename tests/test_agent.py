@@ -232,6 +232,8 @@ class AgentLoopTest(unittest.TestCase):
         self.assertGreaterEqual(r.startup_ms, 50)
         self.assertGreaterEqual(r.finish_ms, 50)
         self.assertGreaterEqual(r.closing_ms, 50)
+        self.assertGreaterEqual(r.launch_ms, 50)               # Chrome's start is its own part of the setup...
+        self.assertLessEqual(r.launch_ms + r.first_page_ms, r.startup_ms)  # ...with the first page after it
         parts = r.startup_ms + sum(s.model_ms + s.act_ms for s in r.steps) + r.finish_ms + r.closing_ms
         self.assertAlmostEqual(parts / 1000, r.duration_s, delta=0.15)  # nothing is left unaccounted
 

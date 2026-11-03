@@ -76,3 +76,5 @@
 | **not_checked** | A list in the agent's `finish` of expected results it did not check. Anything in it rules out PASS. | `_trusted_verdict()` in `agent.py` |
 | **Connection limit (HTTP/1.1)** | A browser keeps at most 6 simultaneous connections to one host. Long-lived connections such as live event streams use them up, and every other request waits. | `RunCard.tsx` opens a stream only for the running run |
 | **Re-run (Run again)** | A new run made from an earlier run's saved text, in the mode the tester picks. It repeats the text, not the app's state, and is linked to the original by `rerun_of`. | `POST /api/runs/{id}/rerun` in `server.py`, `RunCard.tsx` |
+| **Startup split** | A run's setup time broken into starting Chrome (`launch_ms`), loading the start page (`first_page_ms`) and reading it (the rest of `startup_ms`). | `run_case()` in `agent.py`, shown on the run card |
+| **Network idle** | Playwright's name for "no network requests for 500 ms". Pages with analytics and many assets can take 10 s+ to reach it, which is where our first-page wait goes. | `Browser._settle()` in `browser.py` |

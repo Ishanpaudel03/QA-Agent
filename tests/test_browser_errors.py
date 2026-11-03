@@ -7,6 +7,7 @@ are Playwright's real messages (captured with Playwright 1.60), trimmed to one r
 """
 
 import tempfile
+import time
 import unittest
 
 try:
@@ -76,7 +77,10 @@ class DisabledButtonInRealBrowserTest(unittest.TestCase):
         with Browser(tempfile.mkdtemp()) as b:
             b.page.set_content('<body><button disabled>Add Card Details</button></body>')
             self.assertIn('button "Add Card Details"', b.observe())
-            result = b.execute("click", {"element_id": 1})  # waits the full 5s, like the real run
+            started = time.time()
+            result = b.execute("click", {"element_id": 1})  # waits ACTION_TIMEOUT_MS, like the real run
+            waited = time.time() - started
+        self.assertLess(waited, 3.5)  # it used to wait 5 s for a button that was never going to enable
         self.assertTrue(result.startswith("ERROR: Locator.click: Timeout"), result)
         self.assertIn("it is disabled", result)
         self.assertNotIn("no longer exist", result)

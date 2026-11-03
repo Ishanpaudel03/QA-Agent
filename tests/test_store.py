@@ -66,6 +66,20 @@ class StoreTest(unittest.TestCase):
         updated = store.update_run(1, startup_ms=15000, finish_ms=6000, closing_ms=12000)
         self.assertEqual((updated["startup_ms"], updated["finish_ms"], updated["closing_ms"]), (15000, 6000, 12000))
 
+    def test_runs_made_before_the_startup_split_have_zero_parts(self):
+        old = Path(self.tmp.name) / "before-split.db"
+        with sqlite3.connect(old) as db:  # a database from before migration 7
+            for script in MIGRATIONS[:6]:
+                db.executescript(script)
+            db.execute("PRAGMA user_version = 6")
+            db.execute("INSERT INTO targets (name, base_url, created_at) VALUES ('Old', 'https://x', 'now')")
+            db.execute("INSERT INTO conversations (target_id, title, created_at, updated_at) VALUES (1, 'c', 'now', 'now')")
+            db.execute("INSERT INTO runs (conversation_id, mode, goal, model, created_at) VALUES (1, 'explore', 'g', 'm', 'now')")
+        store = Store(old)
+        self.assertEqual((store.get_run(1)["launch_ms"], store.get_run(1)["first_page_ms"]), (0, 0))
+        updated = store.update_run(1, startup_ms=14000, launch_ms=1200, first_page_ms=11000)
+        self.assertEqual((updated["launch_ms"], updated["first_page_ms"]), (1200, 11000))
+
     def test_runs_made_before_run_again_existed_have_no_original(self):
         old = Path(self.tmp.name) / "before-rerun.db"
         with sqlite3.connect(old) as db:  # a database from before migration 6

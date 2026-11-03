@@ -140,8 +140,11 @@ export function RunCard({ run, environment, onOpenImage, onActivity, onFinished 
             {steps.length > 0 && `${steps.length} step${steps.length === 1 ? "" : "s"}`}
             {timeTotals(steps)}
             {finishedRun && finishedRun.startup_ms > 0 && (
-              <span title="setup: starting the browser and opening the first page. wrap-up: the model's final answer, closing the browser and saving the report.">
-                {` · setup ${secs(finishedRun.startup_ms)} · wrap-up ${secs(finishedRun.finish_ms + finishedRun.closing_ms)}`}
+              <span title="setup: starting the browser, loading the first page, reading it. wrap-up: the model's final answer, closing the browser and saving the report.">
+                {` · setup ${secs(finishedRun.startup_ms)}`}
+                {finishedRun.launch_ms + finishedRun.first_page_ms > 0 &&
+                  ` (browser ${secs(finishedRun.launch_ms)}, first page ${secs(finishedRun.first_page_ms)})`}
+                {` · wrap-up ${secs(finishedRun.finish_ms + finishedRun.closing_ms)}`}
               </span>
             )}
             {finishedRun && finishedRun.input_tokens > 0 &&

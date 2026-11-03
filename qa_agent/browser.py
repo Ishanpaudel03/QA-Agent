@@ -30,6 +30,11 @@ MIN_FRAME_PX = 20        # smaller frames are trackers/ads: skip them
 FRAME_RESERVE = 30       # element slots every frame is guaranteed, so a long page can't crowd it out
 FRAME_TEXT_CHARS = 500   # enough for a validation message inside the frame, cheap in tokens
 QUICK_SETTLE_MS = 250    # the short wait after an action whose result nobody reads yet (see Browser.execute)
+# How long a click, fill or hover waits for its element to be visible, enabled and uncovered. The page has
+# already settled after the previous action, so an element that is still blocked after this is almost always
+# really blocked (a disabled button, an overlay), and waiting longer only delays the agent finding out.
+# Across runs 41-66, 16 clicks waited the old 5 s and failed: 81 s of waiting for nothing.
+ACTION_TIMEOUT_MS = 2000
 
 # Runs inside ONE frame (the page or an iframe). Finds visible interactive elements, tags them
 # with data-qa-id, and returns a compact description of each. Takes [startId, budget]: ids keep
@@ -406,12 +411,12 @@ class Browser:
             status = f" (HTTP {resp.status})" if resp else ""
             return f"Navigated to {p.url}{status}"
         if name == "click":
-            self._loc(a["element_id"]).click(timeout=5000)
+            self._loc(a["element_id"]).click(timeout=ACTION_TIMEOUT_MS)
             self._settle()
             return f"Clicked [{a['element_id']}]"
         if name == "type":
             loc = self._loc(a["element_id"])
-            loc.fill(a["text"], timeout=5000)
+            loc.fill(a["text"], timeout=ACTION_TIMEOUT_MS)
             if a.get("press_enter"):
                 loc.press("Enter")
             self._settle()
@@ -425,7 +430,7 @@ class Browser:
             self._settle()
             return f"Selected '{a['option']}' in [{a['element_id']}]"
         if name == "hover":
-            self._loc(a["element_id"]).hover(timeout=5000)
+            self._loc(a["element_id"]).hover(timeout=ACTION_TIMEOUT_MS)
             p.wait_for_timeout(300)
             return f"Hovered [{a['element_id']}]"
         if name == "press_key":
@@ -438,7 +443,7 @@ class Browser:
             # the top-left corner: with a popup open that is the backdrop, so the page behind
             # scrolled instead of the popup. Aim first: at the chosen element, else mid-screen.
             if a.get("element_id") is not None:
-                self._loc(a["element_id"]).hover(timeout=5000)
+                self._loc(a["element_id"]).hover(timeout=ACTION_TIMEOUT_MS)
             else:
                 p.mouse.move(self.viewport["width"] / 2, self.viewport["height"] / 2)
             p.mouse.wheel(0, dy)

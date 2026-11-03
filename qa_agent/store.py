@@ -127,12 +127,18 @@ MIGRATIONS = [
     """
     ALTER TABLE runs ADD COLUMN rerun_of INTEGER;
     """,
+    # 7: where the startup time goes (it was 11-24 s per run): starting Chrome vs loading the start page.
+    #    startup_ms minus these two is reading the page. Zero = not measured (older runs).
+    """
+    ALTER TABLE runs ADD COLUMN launch_ms     INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE runs ADD COLUMN first_page_ms INTEGER NOT NULL DEFAULT 0;
+    """,
 ]
 
 # The only columns callers may change after creation.
 _TARGET_FIELDS = {"name", "base_url", "rules", "session_path"}
 _RUN_FIELDS = {"status", "verdict", "summary", "error", "input_tokens", "output_tokens",
-               "run_dir", "finished_at", "startup_ms", "finish_ms", "closing_ms"}
+               "run_dir", "finished_at", "startup_ms", "finish_ms", "closing_ms", "launch_ms", "first_page_ms"}
 
 
 def _now() -> str:

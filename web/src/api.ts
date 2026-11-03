@@ -61,6 +61,8 @@ export interface Run {
   output_tokens: number;
   // Time outside the steps (zero for runs made before it was measured): browser start, the final answer, closing.
   startup_ms: number;
+  launch_ms: number;      // of startup: starting Chrome
+  first_page_ms: number;  // of startup: loading the start page and waiting for it to settle
   finish_ms: number;
   closing_ms: number;
   rerun_of: number | null; // the run this one repeats ("Run again"), if any

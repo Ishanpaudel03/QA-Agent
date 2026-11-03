@@ -331,5 +331,6 @@ class RunManager:
                      verdict=None if cancelled else result.verdict, summary=result.summary,
                      error=result.error, input_tokens=result.input_tokens,
                      output_tokens=result.output_tokens, run_dir=str(art),
-                     startup_ms=result.startup_ms, finish_ms=result.finish_ms,
+                     startup_ms=result.startup_ms, launch_ms=result.launch_ms,
+                     first_page_ms=result.first_page_ms, finish_ms=result.finish_ms,
                      closing_ms=result.closing_ms + round((time.time() - saving_started) * 1000))
