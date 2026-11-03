@@ -75,12 +75,30 @@ INDEX_JS = r"""
     el.getAttribute('autocomplete'), el.getAttribute('name'), el.id,
     el.getAttribute('aria-label'), el.getAttribute('placeholder')].join(' '));
 
-  const out = [];
-  let n = startId;
+  // Which elements get listed. The list is capped (`budget`), and page order is a bad way to cut it:
+  // menus and dropdowns that open on top of the page often sit at the END of the markup, so on a big
+  // page the very menu the agent just opened was the part that got dropped. Elements on screen come
+  // first, then those below or beside the visible area; page order is kept within the chosen set.
+  const inView = r => r.top < innerHeight && r.bottom > 0 && r.left < innerWidth && r.right > 0;
+  const shown = [];
   for (const el of ordered) {
     const r = el.getBoundingClientRect();
     const st = getComputedStyle(el);
     if (r.width === 0 || r.height === 0 || st.visibility === 'hidden' || st.display === 'none') continue;
+    shown.push({ el, r, on: inView(r) });
+  }
+  let chosen = shown;
+  let picked = null;
+  if (shown.length > budget) {
+    picked = new Set([...shown.filter(c => c.on), ...shown.filter(c => !c.on)].slice(0, budget));
+    chosen = shown.filter(c => picked.has(c));
+  }
+  const omitted = shown.length - chosen.length;
+  const omittedOnScreen = picked ? shown.filter(c => c.on && !picked.has(c)).length : 0;
+
+  const out = [];
+  let n = startId;
+  for (const { el, r } of chosen) {
     const tag = el.tagName.toLowerCase();
     const isField = tag === 'input' || tag === 'textarea' || tag === 'select';
     let text = '';
@@ -123,11 +141,10 @@ INDEX_JS = r"""
       disabled: el.disabled === true || el.getAttribute('aria-disabled') === 'true',
       href: el.getAttribute('href'),
       clickable: !el.matches(SEL),
-      inViewport: r.top < innerHeight && r.bottom > 0,
+      inViewport: inView(r),
     });
-    if (n - startId >= budget) break;
   }
-  return out;
+  return { elements: out, omitted, omittedOnScreen };
 }
 """
 
@@ -172,6 +189,22 @@ def _fmt_element(e: dict, ambiguous: bool = False) -> str:
     if not e.get("inViewport"):
         s += " (offscreen)"
     return s
+
+
+def _cut_note(omitted: int, on_screen: int) -> str:
+    """One line telling the agent that the element list is not the whole page.
+
+    Without it the agent sees a menu item in the page text, finds no id for it and guesses the next
+    number (runs 26-68: element 151, over and over, which on a real page would have been a page-number
+    link). Empty when nothing was left out.
+    """
+    if not omitted:
+        return ""
+    if on_screen:
+        return (f"(+{omitted} more elements are not listed, {on_screen} of them on screen: this page has more "
+                "controls than the list holds. Do not guess ids for them.)")
+    return (f"(+{omitted} more elements below or beside the visible area are not listed. "
+            "Scroll to reach them. Do not guess ids for them.)")
 
 
 def _fmt_elements(elements: list[dict]) -> str:
@@ -471,7 +504,8 @@ class Browser:
                 children = self._visible_child_frames()
                 # The page keeps what the frames don't need, but never less than one frame's share.
                 main_budget = max(FRAME_RESERVE, MAX_ELEMENTS - FRAME_RESERVE * len(children))
-                elements = self.page.evaluate(INDEX_JS, [0, main_budget])
+                scan = self.page.evaluate(INDEX_JS, [0, main_budget])
+                elements = scan["elements"]
                 self._sensitive |= {e["id"] for e in elements if e["sensitive"]}
                 text = self.page.evaluate("() => document.body ? document.body.innerText : ''")
                 title = self.page.title()
@@ -499,6 +533,7 @@ class Browser:
             "",
             "--- Interactive elements ---",
             _fmt_elements(elements) or "(none)",
+            *([note] if (note := _cut_note(scan["omitted"], scan["omittedOnScreen"])) else []),
             *frame_blocks,
             "",
             "--- Visible text ---",
@@ -520,7 +555,7 @@ class Browser:
             left = len(frames) - i
             budget = max(FRAME_RESERVE, (MAX_ELEMENTS - next_id) // left)
             try:
-                elements, text = self._scan_frame(frame, next_id, budget)
+                elements, cut, text = self._scan_frame(frame, next_id, budget)
             except PlaywrightError:
                 continue
             for e in elements:
@@ -530,13 +565,16 @@ class Browser:
             next_id += len(elements)
             lines = ["", f"--- in iframe {self._frame_label(frame)} ---"]
             lines.append(_fmt_elements(elements) or "(no interactive elements)")
+            if note := _cut_note(*cut):
+                lines.append(note)
             if text:
                 lines.append(f"Frame text: {text}")
             blocks += lines
         return blocks
 
-    def _scan_frame(self, frame: Frame, start_id: int, budget: int) -> tuple[list[dict], str]:
-        elements = frame.evaluate(INDEX_JS, [start_id, budget])
+    def _scan_frame(self, frame: Frame, start_id: int, budget: int) -> tuple[list[dict], tuple[int, int], str]:
+        scan = frame.evaluate(INDEX_JS, [start_id, budget])
+        elements = scan["elements"]
         text = frame.evaluate("() => document.body ? document.body.innerText : ''").strip()
         if not elements and not text and frame not in self._waited_frames:
             # A blank frame is usually a payment form still rendering (the page settled
@@ -544,12 +582,13 @@ class Browser:
             self._waited_frames.add(frame)
             for _ in range(2):
                 self.page.wait_for_timeout(1000)
-                elements = frame.evaluate(INDEX_JS, [start_id, budget])
+                scan = frame.evaluate(INDEX_JS, [start_id, budget])
+                elements = scan["elements"]
                 text = frame.evaluate("() => document.body ? document.body.innerText : ''").strip()
                 if elements or text:
                     break
         text = " ".join(text.split())
-        return elements, text[:FRAME_TEXT_CHARS] + ("…" if len(text) > FRAME_TEXT_CHARS else "")
+        return elements, (scan["omitted"], scan["omittedOnScreen"]), text[:FRAME_TEXT_CHARS] + ("…" if len(text) > FRAME_TEXT_CHARS else "")
 
     def screenshot(self, filename: str) -> tuple[Path, str]:
         """Save a viewport screenshot and also return it base64-encoded for the model.

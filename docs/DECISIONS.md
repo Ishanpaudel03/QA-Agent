@@ -4,6 +4,27 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-03] Choose the listed elements by what is on screen, and say when the list is cut
+
+**What we built:** The agent is still shown at most 150 controls, but when a page has more, the 150 are chosen on-screen first, then below or beside the visible area, in page order within that set. The observation now says when controls were left out ("+13 more elements ... not listed ... Do not guess ids").
+
+**Why:** In runs 26 to 68 the agent clicked "element 151" right after opening the Procurement menu, and it never existed. The listings page has 163 controls with that menu open. The old list kept the first 150 in page order, and the submenu sits at the end of the markup, so Sales Orders had no id although it was on screen; the agent saw the words in the page text and guessed the next number. On the real page 151 would have been a page-number link, so a "helpful" automatic expansion would have clicked the wrong thing and reported success. Now Sales Orders gets id 141 and the click works (checked on the staging site).
+
+**Alternatives considered:**
+- Raise the limit (say 250): fixes this page today but adds tokens to every step, and bigger pages hit it again.
+- Expand automatically when the agent uses an unknown id: dangerous, see above (a blind guess would click whatever has that number).
+- A `find "text"` action for pages where more than 150 controls are on screen: safe and cheap, but a new tool for the agent to learn; only worth adding if misses still show up in run data.
+
+**Trade-offs / limitations:** Controls below the fold (pagination, for example) are not listed until the agent scrolls, as for a human. "On screen" is measured against the window, so an element scrolled out of view inside a scrolling panel can count as visible; this only affects ordering. The note adds about 30 tokens to a step, only when something is cut.
+
+**Key terms:** *Viewport*: the part of the page currently visible in the window.
+
+**Files touched:** `qa_agent/browser.py`, `tests/test_element_cap.py`, `docs/DECISIONS.md`
+
+**Interview line:** The agent kept guessing an id that did not exist, so I traced it to how we cut the element list, changed what gets cut, and told the model when something was left out instead of letting it guess.
+
+---
+
 ## [2026-11-03] Measure before speeding up: shorter action timeout and a split of the startup time
 
 **What we built:** Clicks, typing and hovers now give up on a blocked element after 2 s instead of 5 s. Each run now records how its startup splits into starting Chrome and loading the first page (migration 7), and the run card shows it.
