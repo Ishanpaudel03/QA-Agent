@@ -18,6 +18,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Callable, Iterator, Optional
+from urllib.parse import urlparse
 
 from .agent import CaseResult, run_case
 from .browser import Browser
@@ -41,6 +42,17 @@ def public_step(step: dict, media: LocalMedia) -> dict:
 
 def public_bug(bug: dict, media: LocalMedia) -> dict:
     return {**bug, "screenshot_url": media.url(bug.get("screenshot"))}
+
+
+def start_url(goal: str, mode: str, base_url: str) -> str:
+    """Where the browser starts. A test case may name its own start page (`url:` line), but only on the
+    chosen site: the saved login belongs to that site, and a pasted case must never send the agent to a
+    different environment (runs 73-77 opened the main staging site instead of the chosen feature branch)."""
+    line = URL_RE.search(goal) if mode == "run" else None
+    wanted = line.group(1) if line and "://" in line.group(1) else None
+    if wanted and (urlparse(wanted).hostname or "").lower() == (urlparse(base_url).hostname or "").lower():
+        return wanted
+    return base_url
 
 
 def build_brief(text: str, target: dict, earlier_runs: list[dict], earlier_bugs: list[dict]) -> str:
@@ -282,8 +294,7 @@ class RunManager:
         if hasattr(client, "on_retry"):
             # A slow or rate-limited provider looks like a hung run; tell the page what is happening.
             client.on_retry = lambda info: self._publish(run_id, "retry", info)
-        url_line = URL_RE.search(run["goal"]) if run["mode"] == "run" else None
-        url = url_line.group(1) if url_line and "://" in url_line.group(1) else target["base_url"]
+        url = start_url(run["goal"], run["mode"], target["base_url"])
         case = TestCase(path=Path(f"run-{run_id}"), title=run["goal"].strip().splitlines()[0][:80],
                         url=url, body=build_brief(run["goal"], target, earlier, earlier_bugs))
         session = target.get("session_path")

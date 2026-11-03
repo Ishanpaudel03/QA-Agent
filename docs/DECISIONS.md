@@ -4,6 +4,27 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-03] A pasted `url:` line can no longer send a run to a different site than the one chosen
+
+**What we built:** In the web app, a test case's `url:` line is now used as the start page only when it is on the same host as the chosen site. A `url:` line for any other host is ignored and the chosen site's own URL is used. The function is `start_url()` in `qa_agent/jobs.py`.
+
+**Why:** Runs 73 to 77 were meant for the "Customer archive" feature branch, but the pasted cases carried `url: https://shop-a5it.sta5sync.com/reseller` (my mistake in the case files). The old code let that line override the chosen site, so the agent opened the main staging site, where the saved login does not apply, and every run ended BLOCKED with "Not logged in".
+
+**Alternatives considered:**
+- Ignore the `url:` line in the web app completely: simplest, but a test could no longer say "start on /reseller/orders" on the chosen site.
+- Keep the override and only show a warning: the run would still go to the wrong environment unless the tester notices.
+- Compare the whole origin instead of the host: stricter, but a http/https or port difference on the same site would then block a legitimate start page.
+
+**Trade-offs / limitations:** The override is silent: if a case names another site, the agent goes to the chosen site and the run gives no message about it. The command line is unchanged (it still uses the `url:` line of each file). Sub-domains count as different hosts, so feature-branch sites and the main site never mix.
+
+**Key terms:** *Host*: the site's name part of a URL (`shop.example.com`), without the path. *Environment*: one deployed copy of the app (main staging, a feature branch); logins are saved per host.
+
+**Files touched:** `qa_agent/jobs.py`, `tests/test_server.py`, `tests/test_pause_flow.py`, `cases/staging/customer-archive/01..05-*.md` (untracked), `docs/DECISIONS.md`
+
+**Interview line:** A pasted test case silently sent the agent to the wrong environment, so the start page is now accepted only on the site the tester selected.
+
+---
+
 ## [2026-11-03] Tell the agent to look in nearby dropdowns before it calls something missing
 
 **What we built:** Both prompts now say: before reporting that something expected is missing (a name, a column, a button, a value), open the dropdowns, filters, tabs, "more" menus and expandable rows next to it, and say in the report which ones were opened. Step 8 of QA-ARC-01 now names the Activities dropdown explicitly.

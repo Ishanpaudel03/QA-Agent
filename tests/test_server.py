@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from qa_agent.agent import CaseResult, Step
-from qa_agent.jobs import RunManager, build_brief
+from qa_agent.jobs import RunManager, build_brief, start_url
 from qa_agent.media import LocalMedia
 from qa_agent.store import Store
 
@@ -24,6 +24,7 @@ def fake_run_case(case, art, client, on_step=None, on_bug=None, should_stop=None
     art = Path(art)
     art.mkdir(parents=True, exist_ok=True)
     fake_run_case.briefs.append(case.body)
+    fake_run_case.urls.append(case.url)
     fake_run_case.headless.append(kw.get("headless"))
     fake_run_case.max_steps.append(kw.get("max_steps"))
     (art / "step_01.jpg").write_bytes(b"\xff\xd8jpeg")
@@ -46,6 +47,7 @@ def fake_run_case(case, art, client, on_step=None, on_bug=None, should_stop=None
 
 
 fake_run_case.briefs = []
+fake_run_case.urls = []
 fake_run_case.headless = []
 fake_run_case.max_steps = []
 fake_run_case.gate = None
@@ -61,6 +63,7 @@ class Base(unittest.TestCase):
         self.runs = RunManager(self.store, self.media, make_client=lambda: object(), model_label="fake:model",
                                run_case_fn=fake_run_case)
         fake_run_case.briefs, fake_run_case.headless, fake_run_case.gate = [], [], None
+        fake_run_case.urls = []
         fake_run_case.max_steps = []
         fake_run_case.verdict = "FAIL"
         self.target = self.store.create_target("Staging", "https://staging.example.com", rules="Test cards only")
@@ -115,6 +118,26 @@ class RunManagerTest(Base):
         self.assertIn("Test cards only", first)
         self.assertNotIn("earlier_in_this_chat", first)
         self.assertIn("[major] Total is 1 cent off", second)
+
+    def test_a_url_line_for_another_site_never_overrides_the_chosen_site(self):
+        # Runs 73-77: the pasted cases said url: <main staging>, the chosen site was a feature branch.
+        self.runs.submit(self.chat["id"], "run", "# Check\nurl: https://main.example.com/reseller\n## Expected\n- ok")
+        self.runs.wait_idle()
+        self.assertEqual(fake_run_case.urls, ["https://staging.example.com"])
+
+    def test_a_url_line_on_the_chosen_site_picks_the_start_page(self):
+        self.runs.submit(self.chat["id"], "run", "# Check\nurl: https://staging.example.com/orders\n## Expected\n- ok")
+        self.runs.wait_idle()
+        self.assertEqual(fake_run_case.urls, ["https://staging.example.com/orders"])
+
+    def test_start_url_rules(self):
+        base = "https://shop--customer.example.com/reseller"
+        self.assertEqual(start_url("# T\nurl: https://SHOP--customer.example.com/reseller/orders", "run", base),
+                         "https://SHOP--customer.example.com/reseller/orders")  # host compared ignoring case
+        self.assertEqual(start_url("# T\nurl: https://shop.example.com/reseller", "run", base), base)
+        self.assertEqual(start_url("# T\nurl: /relative/path", "run", base), base)
+        self.assertEqual(start_url("# T\nurl: https://evil.example.org/", "explore", base), base)
+        self.assertEqual(start_url("# T\nno url line", "run", base), base)
 
     def test_scripted_run_saves_bugs_from_finish(self):
         run = self.runs.submit(self.chat["id"], "run", "# Check total\n## Expected\n- total $50.18")
