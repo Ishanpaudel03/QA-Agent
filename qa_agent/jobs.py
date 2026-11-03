@@ -130,6 +130,7 @@ class RunManager:
         would test the first and stop. Anything we can't split with confidence stays one run, as
         before; explore mode never splits, because a focus text may legitimately be long.
         Text that is already one split case ("Case 2 of 5: ...") is not split again.
+        More than MAX_CASES cases raises TooManyCases: nothing is queued, and the caller tells the tester.
         """
         texts = None
         if mode == "run" and not CASE_HEADER.match(text):

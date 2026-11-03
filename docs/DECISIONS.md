@@ -4,6 +4,27 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-03] Refuse a message with more than 12 test cases instead of running it as one
+
+**What we built:** If a pasted list in test-case mode holds more than 12 test cases, the server now answers with a clear message ("Found 20 test cases, but at most 12 can be sent at once. Paste them in batches of 12 or fewer.") and starts nothing. The message shows in the chat's input area, the chat keeps its name and stays empty, and the same check covers "Run again as a test case". The input hint now says that a list is split into one run per case, up to 12, and more is rejected. The splitter raises `TooManyCases` (`qa_agent/splitter.py`); the two endpoints turn it into HTTP 422.
+
+**Why:** In run 83 the tester pasted 20 cases. The splitter found all 20, then rejected the answer because the cap is 12, and the caller quietly ran the whole text as one case. One run, one step budget and one verdict for 20 cases, with no sign of what happened.
+
+**Alternatives considered:**
+- Raise the cap to about 25: it splits correctly, but one message could queue about 15 million tokens (each case costs 600k to 860k input tokens).
+- Split the first 12 and ask about the rest: more code, and the tester then has to track what is left.
+- Count cases in the browser before sending: the browser can't count cases in free text, only the model can, so the server has to decide.
+
+**Trade-offs / limitations:** The check happens after a model call, so a rejected message still costs one small splitting call. A text whose split the model gets wrong (overlapping lines, stray text) is still run as one case, as before; only a clean answer with more than 12 cases is refused. The limit (12) is written in two places, `MAX_CASES` in the splitter and `MAX_CASES_PER_MESSAGE` in `ChatView.tsx`, and must be changed together.
+
+**Key terms:** *HTTP 422*: "the request was understood but its content is not acceptable"; the browser shows the message in the reply. *Cap*: a fixed upper limit that protects cost.
+
+**Files touched:** `qa_agent/splitter.py`, `qa_agent/jobs.py`, `qa_agent/server.py`, `web/src/components/ChatView.tsx`, `tests/test_splitter.py`, `tests/test_server.py`, `docs/DECISIONS.md`
+
+**Interview line:** A silent fallback turned 20 test cases into one run, so I made the limit explicit: the server refuses over-the-cap input with a clear message and starts nothing.
+
+---
+
 ## [2026-11-03] A pasted `url:` line can no longer send a run to a different site than the one chosen
 
 **What we built:** In the web app, a test case's `url:` line is now used as the start page only when it is on the same host as the chosen site. A `url:` line for any other host is ignored and the chosen site's own URL is used. The function is `start_url()` in `qa_agent/jobs.py`.

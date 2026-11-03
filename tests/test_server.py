@@ -432,6 +432,29 @@ class SplitSendTest(Base):
         self.assertNotIn("Login works - Steps", fake_run_case.briefs[1])
         self.assertIn("Run them on staging", fake_run_case.briefs[1])
 
+    def test_more_than_twelve_cases_are_rejected_before_anything_is_saved(self):
+        # Run 83: 20 pasted cases silently ran as one case. Now the tester is told and nothing starts.
+        lines = [f"Case {i} - Steps: do {i}. Expected: ok {i}." for i in range(1, 14)]
+        self.model.cases = [{"title": f"c{i}", "first_line": i, "last_line": i} for i in range(1, 14)]
+        r = self.send("\n".join(lines))
+        self.assertEqual(r.status_code, 422)
+        self.assertEqual(r.json()["detail"], "Found 13 test cases, but at most 12 can be sent at once. "
+                                              "Paste them in batches of 12 or fewer.")
+        chat = self.api.get(f"/api/conversations/{self.chat['id']}").json()
+        self.assertEqual((chat["messages"], chat["runs"]), ([], []))
+        self.assertEqual(chat["conversation"]["title"], "New chat")  # not renamed by a message that was refused
+
+    def test_a_rerun_as_a_test_case_of_too_many_cases_is_rejected_too(self):
+        lines = [f"Case {i} - Steps: do {i}. Expected: ok {i}." for i in range(1, 14)]
+        text = "\n".join(lines)
+        old = self.runs.submit(self.chat["id"], "explore", text)  # explored whole, as in run 43
+        self.runs.wait_idle()
+        self.model.cases = [{"title": f"c{i}", "first_line": i, "last_line": i} for i in range(1, 14)]
+        r = self.api.post(f"/api/runs/{old['id']}/rerun", json={"mode": "run"})
+        self.assertEqual(r.status_code, 422)
+        self.assertIn("at most 12", r.json()["detail"])
+        self.assertEqual(len(self.api.get(f"/api/conversations/{self.chat['id']}").json()["runs"]), 1)
+
     def test_one_case_stays_one_run_as_before(self):
         self.model.cases = [{"title": "Everything", "first_line": 2, "last_line": 3}]
         body = self.send(PASTED).json()
