@@ -45,6 +45,8 @@ How you work:
 How you judge:
 - Every expected result must be backed by concrete evidence: quote the exact on-page text, element state (e.g. "(disabled)"), URL, or event. Never assume a result you did not observe.
 - Arithmetic matters: recompute totals, counts and prices yourself.
+- A record that already existed before this run (you did not create it in this run) may differ from the test data, for example because of an earlier run. Do not report a difference between such a record and the test data unless the test case asks you to verify it. If you had to change the test data (a field was rejected), say so in the summary.
+- Never report your own action budget, a step limit or an unfinished test as a bug. Put it in `not_checked` and the summary.
 - Also report anything wrong you notice along the way that the test did not ask about: console errors, JS exceptions, HTTP 4xx/5xx, broken text, unexpected dialogs. Put these in `bugs` even if the verdict is PASS.
 
 Verdicts:
@@ -129,6 +131,7 @@ Reporting:
 - Call `report_bug` the moment you find a bug, before moving on. One call per distinct bug.
 - Evidence must be concrete: quote exact on-page text, element state, URL, or event. Never report what you did not observe.
 - You don't know the business rules. If something looks wrong but could be intended, still report it, use severity "minor" and say "possibly intended" in `actual`.
+- A record that already existed before this run (you did not create it in this run) may differ from what the focus describes, for example because of an earlier run. Don't report that as a bug unless the focus asks you to verify it. Never report your own action budget or an unfinished exploration as a bug.
 - Console errors and failed requests are logged automatically. Only `report_bug` them if you can tie them to an action you took or they visibly affect the user.
 
 Hard safety rules (this is a shared staging environment):
@@ -227,6 +230,29 @@ def _trusted_verdict(verdict: str, summary: str, checks: list, not_checked) -> t
     if verdict == "PASS" and failed:
         return "FAIL", f"Changed from PASS to FAIL because a check did not pass: {'; '.join(failed)}. {summary}".strip()
     return verdict, summary
+
+
+FINISH_HINT_AT = 3  # from this many actions left, every tool result tells the agent to call finish
+WRAP_UP_MESSAGE = ("Your action budget is used up. Call `finish` now with everything you have verified so far. "
+                   "List what you did not get to in `not_checked`, and say in the summary if you had to change "
+                   "the test data (for example a field the form rejected). Do not report the budget as a bug.")
+
+
+def _apply_finish(result: "CaseResult", args: dict, explore: bool) -> None:
+    """Copy the agent's `finish` call into the result. Used for a normal finish and for the wrap-up turn."""
+    result.summary = args.get("summary", "")
+    if explore:
+        areas = args.get("areas_covered") or []
+        if areas:
+            result.summary += " Areas covered: " + "; ".join(areas) + "."
+        # No expected results to compare against, so the verdict just says
+        # whether the exploration found anything.
+        result.verdict = "BLOCKED" if args.get("blocked") else "FAIL" if result.bugs else "PASS"
+    else:
+        result.checks = args.get("checks", [])
+        result.bugs = args.get("bugs", [])
+        result.verdict, result.summary = _trusted_verdict(
+            args.get("verdict", "BLOCKED"), result.summary, result.checks, args.get("not_checked"))
 
 
 # Models that "think" before answering return that thinking in extra fields of the reply. We keep the
@@ -363,21 +389,7 @@ def run_case(
                         continue
 
                     if tc.name == "finish":
-                        result.summary = tc.args.get("summary", "")
-                        if explore:
-                            areas = tc.args.get("areas_covered") or []
-                            if areas:
-                                result.summary += " Areas covered: " + "; ".join(areas) + "."
-                            # No expected results to compare against, so the verdict just says
-                            # whether the exploration found anything.
-                            result.verdict = ("BLOCKED" if tc.args.get("blocked")
-                                              else "FAIL" if result.bugs else "PASS")
-                        else:
-                            result.checks = tc.args.get("checks", [])
-                            result.bugs = tc.args.get("bugs", [])
-                            result.verdict, result.summary = _trusted_verdict(
-                                tc.args.get("verdict", "BLOCKED"), result.summary, result.checks,
-                                tc.args.get("not_checked"))
+                        _apply_finish(result, tc.args, explore)
                         finished = True
                         break
 
@@ -415,6 +427,8 @@ def run_case(
                     else:
                         content = f"{action_result}{OBS_SEP}{browser.observe()}"
                     content += f"\n\n[actions left: {max_steps - n}]"
+                    if max_steps - n <= FINISH_HINT_AT:
+                        content += " Stop testing and call `finish` now with what you have verified."
                     messages.append({"role": "tool", "tool_call_id": tc.id, "content": content})
                     if tc.name == "screenshot" or always_vision:
                         images.append((n, shot_b64, _mime(shot_path)))
@@ -437,6 +451,27 @@ def run_case(
                         {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
                     ]})
 
+            if not finished and not result.summary and should_stop and should_stop():
+                result.summary = f"Cancelled by the user after {len(result.steps)} step(s)."  # cancelled on the last step
+            if not finished and not result.summary and len(result.steps) >= max_steps:
+                # Out of actions without a verdict. Without this turn everything the agent noticed so far
+                # (its bugs, why a field was left empty) would be lost, and the next run would start blind.
+                messages.append({"role": "user", "content": WRAP_UP_MESSAGE})
+                try:
+                    asked_at = time.time()
+                    reply = client.chat(messages, [t for t in tools if t["name"] == "finish"])
+                    carry_model_ms += round((time.time() - asked_at) * 1000)
+                    result.input_tokens += reply.input_tokens
+                    result.output_tokens += reply.output_tokens
+                    wrap_up = next((tc for tc in reply.tool_calls if tc.name == "finish" and tc.args is not None), None)
+                    if wrap_up:
+                        _apply_finish(result, wrap_up.args, explore)
+                        result.summary = f"Step limit ({max_steps}) reached; the agent wrapped up. {result.summary}".strip()
+                        if not explore and result.verdict == "PASS":  # budget ran out: a test case PASS needs a normal finish
+                            result.verdict = "BLOCKED"
+                        finished = True
+                except LLMError:
+                    pass  # the canned summary below says what happened
             result.finish_ms = carry_model_ms  # model time no step claimed: the finish call, bug-report turns at the end
             if not finished and not result.summary:
                 result.summary = (f"Step limit ({max_steps}) reached before the agent finished."

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from qa_agent.agent import OBS_SEP, REASONING_KEYS, _compact, _on_site, run_case
 from qa_agent.cases import TestCase, collect_cases
-from qa_agent.llm import Reply, ToolCall
+from qa_agent.llm import LLMError, Reply, ToolCall
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -176,6 +176,54 @@ class AgentLoopTest(unittest.TestCase):
         r, _ = self.run_fake(clicks, should_stop=lambda: len(asked) >= 2)
         self.assertEqual(r.verdict, "BLOCKED")
         self.assertIn("Cancelled by the user after 2 step(s)", r.summary)
+
+    def test_hitting_the_step_limit_gives_the_agent_one_turn_to_report_what_it_found(self):
+        # Run 70: 40 steps used, no finish call, so its findings were thrown away.
+        wrap_up = {**FINISH_PASS, "verdict": "BLOCKED", "summary": "Created the customer without a phone: the form rejected it.",
+                   "bugs": [{"title": "Edit still shown on an archived customer", "severity": "major",
+                             "steps_to_reproduce": ["Archive"], "expected": "No Edit", "actual": "Edit shown"}],
+                   "not_checked": ["Restore flow"]}
+        r, client = self.run_fake([lambda m: call("click", {"element_id": 1})] * 2 + [lambda m: call("finish", wrap_up)],
+                                  max_steps=2)
+        self.assertEqual(len(r.steps), 2)
+        self.assertEqual(r.verdict, "BLOCKED")
+        self.assertIn("Step limit (2) reached", r.summary)
+        self.assertIn("rejected it", r.summary)
+        self.assertEqual([b["title"] for b in r.bugs], ["Edit still shown on an archived customer"])
+        self.assertIn("budget is used up", client.seen[-1][-1]["content"])
+
+    def test_a_wrap_up_never_turns_a_test_case_into_a_pass(self):
+        r, _ = self.run_fake([lambda m: call("click", {"element_id": 1})] * 2 + [lambda m: call("finish", FINISH_PASS)],
+                             max_steps=2)
+        self.assertEqual(r.verdict, "BLOCKED")
+
+    def test_if_the_wrap_up_fails_the_canned_summary_is_kept(self):
+        def broken(m):
+            raise LLMError("provider down")
+        r, _ = self.run_fake([lambda m: call("click", {"element_id": 1})] * 2 + [broken], max_steps=2)
+        self.assertEqual(r.verdict, "BLOCKED")
+        self.assertEqual(r.summary, "Step limit (2) reached before the agent finished.")
+        self.assertIsNone(r.error)
+
+    def test_cancel_does_not_trigger_a_wrap_up(self):
+        asked = []
+        r, client = self.run_fake([lambda m: asked.append(1) or call("click", {"element_id": 1})] * 4,
+                                  max_steps=2, should_stop=lambda: len(asked) >= 2)
+        self.assertIn("Cancelled by the user", r.summary)
+        self.assertEqual(len(client.seen), 2)
+
+    def test_the_last_actions_are_announced_with_a_call_to_finish(self):
+        _, client = self.run_fake([lambda m: call("click", {"element_id": 1})] * 5 + [lambda m: call("finish", FINISH_PASS)],
+                                  max_steps=5)
+        self.assertNotIn("call `finish` now", client.seen[1][-1]["content"])  # 4 actions left
+        self.assertIn("[actions left: 3] Stop testing and call `finish` now", client.seen[2][-1]["content"])
+
+    def test_both_prompts_tell_the_agent_not_to_compare_old_records_or_report_its_budget(self):
+        from qa_agent.agent import EXPLORE_PROMPT, SYSTEM_PROMPT
+        for prompt in (SYSTEM_PROMPT, EXPLORE_PROMPT):
+            self.assertIn("already existed before this run", prompt)
+            self.assertIn("action budget", prompt)
+
 
     def test_after_a_pause_the_model_sees_the_page_as_it_is_now(self):
         seconds = iter([0.0, 0.3, 0.0])  # held before the 2nd step only
@@ -353,10 +401,12 @@ class ExploreModeTest(unittest.TestCase):
         self.assertIn("exploratory", client.seen[0][0]["content"])  # the explore prompt is used
 
     def test_bugs_survive_running_out_of_budget(self):
-        r, _ = self.run_fake([lambda m: call("report_bug", BUG)] + [lambda m: call("click", {"element_id": 1})] * 3,
+        r, _ = self.run_fake([lambda m: call("report_bug", BUG)] + [lambda m: call("click", {"element_id": 1})] * 3
+                             + [lambda m: call("finish", {"summary": "Out of actions.", "areas_covered": ["cart"]})],
                              max_steps=3)
         self.assertEqual(r.verdict, "FAIL")
         self.assertEqual(len(r.bugs), 1)
+        self.assertIn("Out of actions.", r.summary)  # the wrap-up turn gave a real summary
 
     def test_no_bugs_is_pass_and_blocked_is_blocked(self):
         r, _ = self.run_fake([lambda m: call("finish", {"summary": "s", "areas_covered": []})])

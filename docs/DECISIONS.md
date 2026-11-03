@@ -4,6 +4,27 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-03] Give the agent one last turn when its actions run out, and stop rerun false alarms
+
+**What we built:** When a test case or exploration uses up all its actions without calling `finish`, the agent now gets one extra model call that can only call `finish`, so its summary, bugs and "not checked" list are saved. In the last 3 actions every tool result also says "call `finish` now". Both prompts got two rules: a record that already existed before this run is not compared with the test data unless the test asks, and the agent's own action budget is never reported as a bug. The QA-ARC test data no longer includes a phone number.
+
+**Why:** In run 70 the agent used all 40 actions, so only the canned "Step limit reached" text was saved. Real findings it had noticed (Edit still shown on an archived customer) were lost, and nothing recorded that the form had rejected the phone number. In run 71 (a rerun) the customer already existed without a phone, and the agent reported "Phone: Not provided" as a bug against the test data. It also reported its own budget as a major bug. The first cause was my test data (`+1 555 010 0101` is not accepted by the form); the other two were gaps in the agent.
+
+**Alternatives considered:**
+- A "setup notes" field the next run is told about: handles the rerun case best, but needs a database change and a UI line; the wrap-up already puts the same facts in the summary that the next run in the chat is shown.
+- A "Not a bug" button that hides a bug and teaches the agent: useful later, but the biggest change (database, API, UI) for a problem the two cheaper fixes may already remove.
+- A `report_bug` tool in test-case mode: saves bugs the moment they are found, but changes how test cases report; the wrap-up turn covers the lost-at-the-limit case.
+
+**Trade-offs / limitations:** The wrap-up costs one more model call, and it can only report what the agent remembers from its conversation; a long run's old page text is already trimmed. The prompt rules are instructions, not guarantees: the model can still report a difference on an old record. A wrap-up never gives PASS for a test case, because the budget ran out.
+
+**Key terms:** *Wrap-up turn*: one last model call, offered only the `finish` tool, after the action budget is spent. *Precondition drift*: a record left by an earlier run differs from the test data, so a rerun sees a "difference" that is not a bug.
+
+**Files touched:** `qa_agent/agent.py`, `tests/test_agent.py`, `cases/staging/customer-archive/01..05-*.md` (untracked), `docs/DECISIONS.md`, `docs/GLOSSARY.md`
+
+**Interview line:** A rerun reported a bug that my own test data caused, and a run that hit its step limit lost its findings, so I added a last "report what you found" turn and told the agent not to judge records it did not create.
+
+---
+
 ## [2026-11-03] Choose the listed elements by what is on screen, and say when the list is cut
 
 **What we built:** The agent is still shown at most 150 controls, but when a page has more, the 150 are chosen on-screen first, then below or beside the visible area, in page order within that set. The observation now says when controls were left out ("+13 more elements ... not listed ... Do not guess ids").
