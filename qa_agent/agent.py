@@ -39,6 +39,7 @@ How you work:
 - Each tool result ends with how many actions you have left. Leave enough to call `finish`.
 - Call `screenshot` when the check needs visual judgement (layout, images, overlap, colours). Text observations cannot show these.
 - Stay inside the scope of the test. Do not submit real payments, delete data or change account settings unless the test explicitly asks.
+- The account you are logged in as is the account the test means. Do not open admin pages (Users, Roles, Settings, billing) to find out who you are or what an account may do, unless the test is about them. If the test needs a different account than the one you are in and you cannot tell, finish with verdict BLOCKED and say which account is needed.
 - For payment or card fields, type only the values written in the test case. Never invent card details: if a value you need is missing, finish with verdict BLOCKED and name it.
 - If you land on a login or sign-in page or a CAPTCHA and the test isn't about logging in, stop: don't fill the form. Finish with verdict BLOCKED and say "Not logged in".
 
@@ -48,6 +49,9 @@ How you judge:
 - A record that already existed before this run (you did not create it in this run) may differ from the test data, for example because of an earlier run. Do not report a difference between such a record and the test data unless the test case asks you to verify it. If you had to change the test data (a field was rejected), say so in the summary.
 - Before you report that something expected is missing (a name, a column, a button, a value), look next to it: dropdowns, filters, tabs, "more" menus and expandable rows near it often hold it. Open them and check each option. Say in `actual` which of these you opened, so nobody reads "not shown" as "not shown anywhere".
 - Never report your own action budget, a step limit or an unfinished test as a bug. Put it in `not_checked` and the summary.
+- A button that creates a record (Create, Add, Save, Submit, Place order...) is a "final create button" even when it sits in a small dialog that only asks for a title or name. Do not press it unless the test explicitly asks for that creation. If a check can only be reached by creating something the test forbids, put it in `not_checked`.
+- State you leave behind (a customer still archived, a record you created) is not a bug in the application. Put it in the summary under "Left behind", never in `bugs`.
+- Before you report that a record "appeared by itself", look at your own last actions: if you clicked a button that creates it, it is not an application bug.
 - Also report anything wrong you notice along the way that the test did not ask about: console errors, JS exceptions, HTTP 4xx/5xx, broken text, unexpected dialogs. Put these in `bugs` even if the verdict is PASS.
 
 Verdicts:
@@ -133,11 +137,14 @@ Reporting:
 - Evidence must be concrete: quote exact on-page text, element state, URL, or event. Never report what you did not observe.
 - You don't know the business rules. If something looks wrong but could be intended, still report it, use severity "minor" and say "possibly intended" in `actual`.
 - A record that already existed before this run (you did not create it in this run) may differ from what the focus describes, for example because of an earlier run. Don't report that as a bug unless the focus asks you to verify it. Never report your own action budget or an unfinished exploration as a bug.
+- A button that creates a record (Create, Add, Save, Submit, Place order...) is the "final create button" even inside a small dialog that only asks for a title or name. Press it only if the focus asks for that creation.
+- State you leave behind is not a bug in the application: put it in the summary under "Left behind". Before you report that a record "appeared by itself", check whether your own last click created it.
 - Before you report something as missing or not shown, look next to it: dropdowns, filters, tabs, "more" menus and expandable rows near it often hold it. Open them, and say in `actual` which you opened.
 - Console errors and failed requests are logged automatically. Only `report_bug` them if you can tie them to an action you took or they visibly affect the user.
 
 Hard safety rules (this is a shared staging environment):
 - Stay on the site under test. Do not log out.
+- Stay on the pages the focus is about. Do not open admin pages (Users, Roles, Settings, billing) to find out who you are or what an account may do, unless the focus is about them.
 - Do not delete, cancel, refund, pay, place orders, send emails/messages/invitations, change passwords or security/account settings, or change anything that affects other users. The one exception: if the focus explicitly tells you to do that exact thing (for example "create a manual order"), do it, and nothing beyond it. Creating an order does not mean paying for it or sending it to the customer unless the focus also says so.
 - Filling forms to test validation is fine. When the focus asks you to create something, creating it is allowed: use obviously fake test data and press the final create/save/submit button to complete that one creation. If the focus does not ask for it, don't press a final create/save/submit.
 - If you land on a login or sign-in page or a CAPTCHA, stop at once: don't type into the form or test it, unless the focus is the login page itself. The site needs a saved login. Call `finish` with blocked=true and say "Not logged in".
@@ -235,6 +242,20 @@ def _trusted_verdict(verdict: str, summary: str, checks: list, not_checked) -> t
 
 
 FINISH_HINT_AT = 3  # from this many actions left, every tool result tells the agent to call finish
+CLEANUP_HINT_AT = 12  # once, at this many actions left: put back whatever the test says to put back
+CLEANUP_HINT = (" If you archived, blocked or created anything the test says to put back, restore it now, "
+                "before any more checks.")
+REPEAT_VISITS = 3  # from the 3rd arrival at the same page, the tool result says so (run 91 went round Users/Roles/Settings)
+RESUME_NOTE = ("The run was paused and then continued. The page may have changed while it was paused, and a person "
+               "may have changed what you are testing (for example logged in as a different user). Continue the "
+               "test from the page as it is now. Do not look into who is logged in or what the account may do "
+               "unless the test asks for that.")
+
+
+def _page_key(url: str) -> str:
+    """A page without its query and fragment: /customers?page=2 and /customers are the same page."""
+    u = urlparse(url)
+    return f"{u.scheme}://{u.netloc}{u.path}"
 WRAP_UP_MESSAGE = ("Your action budget is used up. Call `finish` now with everything you have verified so far. "
                    "List what you did not get to in `not_checked`, and say in the summary if you had to change "
                    "the test data (for example a field the form rejected). Do not report the budget as a bug.")
@@ -338,6 +359,7 @@ def run_case(
 
             finished = False
             nudged = False
+            visits: dict[str, int] = {}  # how many times each page was arrived at
             calls = 0
             carry_model_ms, carry_retries, carry_retry_s = 0, 0, 0.0  # model time not yet charged to a step
             while len(result.steps) < max_steps and calls < max_calls and not finished:
@@ -352,8 +374,7 @@ def run_case(
                     # so the last observation the model saw can be stale. Show it the page as it is now.
                     # Two text parts, like the first message, so _compact trims the old page later.
                     messages.append({"role": "user", "content": [
-                        {"type": "text", "text": "The run was paused and then continued. The page may have "
-                                                 "changed while it was paused."},
+                        {"type": "text", "text": RESUME_NOTE},
                         {"type": "text", "text": f"Current page:\n{browser.observe()}"},
                     ]})
                 _compact(messages)
@@ -418,6 +439,7 @@ def run_case(
                     # Only typing qualifies for the short wait: a click or a selection can load something the
                     # next action depends on, and typing + Enter submits. A field typed into is a quiet action.
                     quick = tc is not last_action and tc.name == "type" and not tc.args.get("press_enter")
+                    url_before = _page_key(browser.url)
                     acted_at = time.time()
                     action_result = browser.execute(tc.name, tc.args, quick=True) if quick else browser.execute(tc.name, tc.args)
                     if explore and not _on_site(browser.url, site_host):
@@ -429,8 +451,16 @@ def run_case(
                     else:
                         content = f"{action_result}{OBS_SEP}{browser.observe()}"
                     content += f"\n\n[actions left: {max_steps - n}]"
+                    arrived = _page_key(browser.url)
+                    if arrived != url_before:
+                        visits[arrived] = visits.get(arrived, 0) + 1
+                        if visits[arrived] >= REPEAT_VISITS:
+                            content += (f"\n\nYou have now arrived at {arrived} {visits[arrived]} times. If you are going round "
+                                        "in circles, stop: try a different way to do the test step, or finish and say what blocked you.")
                     if max_steps - n <= FINISH_HINT_AT:
                         content += " Stop testing and call `finish` now with what you have verified."
+                    elif max_steps - n == CLEANUP_HINT_AT:
+                        content += CLEANUP_HINT
                     messages.append({"role": "tool", "tool_call_id": tc.id, "content": content})
                     if tc.name == "screenshot" or always_vision:
                         images.append((n, shot_b64, _mime(shot_path)))

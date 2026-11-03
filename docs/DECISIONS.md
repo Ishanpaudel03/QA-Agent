@@ -4,6 +4,47 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-03] Stop the agent touring admin pages: resume note, repeated-page warning, scope rule
+
+**What we built:** Three small guards against a run going round in circles. (1) After a pause, the agent is now told that a person may have changed the page or the logged-in user, to continue from the page as it is, and not to look into who is logged in. (2) From the 3rd arrival at the same page (ignoring the part after `?`), the tool result says "you have now arrived at this page N times, try a different way or finish". (3) Both prompts say: the account you are in is the account the test means; do not open Users, Roles, Settings or billing to find out who you are, and if the test needs a different account, finish BLOCKED and say which.
+
+**Why:** Run 91 was the case "as a user without contact update rights". The agent can't log in or out, so it went looking for a restricted user in the Users and Roles pages (one click from "Invite" as Owner). The tester paused it and logged in as the restricted user, but the resume message only said "the page may have changed", so it kept touring Users, Roles and Settings for 27 more steps and never opened a customer.
+
+**Alternatives considered:**
+- Only write the case differently (a saved login for the restricted user): the right way to test permissions, and we recommend it, but it does not stop other cases from looping.
+- A hard stop after N repeated pages: safer for cost, but a legitimate test can return to the same list many times, so a wrong stop would be worse than a nudge.
+- Block admin URLs in code: too rigid; some tests are about those pages.
+
+**Trade-offs / limitations:** The warning and the rules are only text for the model: it can ignore them. The warning can appear on a legitimate test that returns to the same list three times; it costs one sentence. "Same page" ignores query strings, so paging through a list counts as one page.
+
+**Key terms:** *Arrival*: an action after which the browser is on a different page than before it. *Resume note*: the message the agent gets when a paused run continues.
+
+**Files touched:** `qa_agent/agent.py`, `tests/test_agent.py`, `docs/DECISIONS.md`
+
+**Interview line:** A run looped through admin pages because it did not know a person had switched its account, so I told it what a pause means, added a repeated-page warning, and set a scope rule for admin pages.
+
+---
+
+## [2026-11-03] A Create dialog counts as creating; leftover state is not a bug; remind about cleanup at 12 actions left
+
+**What we built:** Both prompts now say that a button which creates a record (Create, Add, Save, Submit, Place order) is the "final create button" even inside a small dialog that only asks for a title; leftover state goes in the summary under "Left behind", not in the bug list; and before reporting that a record "appeared by itself", check your own last click. At 12 actions left, one reminder tells the agent to restore anything the test says to put back. Case QA-ARC-04 no longer has the quote picker or the extra archive/restore step 10.
+
+**Why:** In run 81 the agent confirmed "Create New Quote" in a title dialog, creating draft quote #3942, then reported that the app "silently persisted" it. It also spent its last steps re-archiving a customer, ran out of actions, and reported the customer left archived as a major bug.
+
+**Alternatives considered:**
+- A code-level ban on clicking buttons named Create: it would also block legitimate steps (case 04 itself presses Create Customer to trigger the restore box).
+- Only change the test case: fixes one case; the same mistake would return elsewhere.
+
+**Trade-offs / limitations:** Prompt rules, not locks. The model can still press a Create button. Nothing in the code knows which records a test created, so the cleanup reminder is general.
+
+**Key terms:** *Left behind*: state the test changed and did not put back (an archived customer, a created record).
+
+**Files touched:** `qa_agent/agent.py`, `tests/test_agent.py`, `cases/staging/customer-archive/04-*.md` (untracked), `docs/DECISIONS.md`, `docs/GLOSSARY.md`
+
+**Interview line:** The agent created a record through a small dialog and blamed the app, so the prompt now treats any create button as creating, and its own leftovers are reported as notes, not bugs.
+
+---
+
 ## [2026-11-03] Refuse a message with more than 12 test cases instead of running it as one
 
 **What we built:** If a pasted list in test-case mode holds more than 12 test cases, the server now answers with a clear message ("Found 20 test cases, but at most 12 can be sent at once. Paste them in batches of 12 or fewer.") and starts nothing. The message shows in the chat's input area, the chat keeps its name and stays empty, and the same check covers "Run again as a test case". The input hint now says that a list is split into one run per case, up to 12, and more is rejected. The splitter raises `TooManyCases` (`qa_agent/splitter.py`); the two endpoints turn it into HTTP 422.

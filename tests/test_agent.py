@@ -231,6 +231,75 @@ class AgentLoopTest(unittest.TestCase):
             self.assertIn("dropdowns, filters, tabs", prompt)
             self.assertIn("you opened", prompt)
 
+    def test_the_resume_note_says_a_person_may_have_changed_the_account_and_not_to_investigate_it(self):
+        # Run 91: after a pause the user logged in as another account; the agent then toured Users/Roles/Settings.
+        seconds = iter([0.0, 0.01, 0.0])
+
+        def hold():
+            s = next(seconds)
+            time.sleep(s)
+            return s
+
+        _, client = self.run_fake([lambda m: call("click", {"element_id": 1}), lambda m: call("click", {"element_id": 1}),
+                                   lambda m: call("finish", FINISH_PASS)], hold=hold)
+        note = client.seen[1][-1]["content"][0]["text"]
+        self.assertIn("paused and then continued", note)
+        self.assertIn("logged in as a different user", note)
+        self.assertIn("Do not look into who is logged in", note)
+
+    def test_arriving_at_the_same_page_again_and_again_is_pointed_out(self):
+        class Wandering(FakeBrowser):
+            pages = ["/users", "/roles", "/users", "/roles", "/users", "/roles", "/users"]  # [0] is the first page
+
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                self.step = -1
+
+            @property
+            def url(self):
+                return "https://shop.example.com" + self.pages[max(self.step, 0)] + "?page=1"
+
+            def execute(self, name, args, quick=False):
+                self.step += 1
+                return super().execute(name, args, quick)
+
+        client = FakeClient([lambda m: call("click", {"element_id": 1})] * 6 + [lambda m: call("finish", FINISH_PASS)])
+        run_case(self.case, self.out, client, browser_factory=Wandering, max_steps=10)
+        # seen[n] is what the model saw right after step n (older results are trimmed in later calls)
+        warned = [n for n in range(1, 7) if "arrived at" in client.seen[n][-1]["content"]]
+        self.assertEqual(warned, [5, 6])  # /roles has its 3rd arrival at step 5, /users at step 6
+        self.assertIn("https://shop.example.com/roles 3 times", client.seen[5][-1]["content"])
+        self.assertIn("https://shop.example.com/users 3 times", client.seen[6][-1]["content"])
+
+    def test_staying_on_one_page_is_not_repeated_arrival(self):
+        _, client = self.run_fake([lambda m: call("click", {"element_id": 1})] * 8 + [lambda m: call("finish", FINISH_PASS)],
+                                  max_steps=10)
+        self.assertNotIn("arrived at", "".join(m["content"] for m in client.seen[-1] if m["role"] == "tool"))
+
+    def test_both_prompts_keep_the_agent_out_of_admin_pages_and_say_to_stop_when_the_account_is_wrong(self):
+        from qa_agent.agent import EXPLORE_PROMPT, SYSTEM_PROMPT
+        for prompt in (SYSTEM_PROMPT, EXPLORE_PROMPT):
+            self.assertIn("admin pages (Users, Roles, Settings, billing)", prompt)
+        self.assertIn("finish with verdict BLOCKED and say which account is needed", SYSTEM_PROMPT)
+
+    def test_both_prompts_treat_a_create_dialog_as_creating_and_keep_leftover_state_out_of_the_bugs(self):
+        # Run 81: the agent confirmed "Create New Quote" in a title dialog (draft #3942), blamed the app for it,
+        # and reported its own leftover state (a customer still archived) as a major bug.
+        from qa_agent.agent import EXPLORE_PROMPT, SYSTEM_PROMPT
+        for prompt in (SYSTEM_PROMPT, EXPLORE_PROMPT):
+            self.assertIn("final create button", prompt)
+            self.assertIn("small dialog", prompt)
+            self.assertIn("Left behind", prompt)
+            self.assertIn("appeared by itself", prompt)
+
+    def test_a_cleanup_reminder_is_sent_once_at_twelve_actions_left(self):
+        _, client = self.run_fake([lambda m: call("click", {"element_id": 1})] * 16 + [lambda m: call("finish", FINISH_PASS)],
+                                  max_steps=16)
+        # seen[n] is what the model saw right after step n (older results are trimmed later, so look at each call)
+        reminded = [n for n in range(1, 16) if "restore it now" in client.seen[n][-1]["content"]]
+        self.assertEqual(reminded, [4])
+        self.assertIn("[actions left: 12]", client.seen[4][-1]["content"])
+
     def test_after_a_pause_the_model_sees_the_page_as_it_is_now(self):
         seconds = iter([0.0, 0.3, 0.0])  # held before the 2nd step only
 
