@@ -4,6 +4,27 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-03] Tell the agent to look in nearby dropdowns before it calls something missing
+
+**What we built:** Both prompts now say: before reporting that something expected is missing (a name, a column, a button, a value), open the dropdowns, filters, tabs, "more" menus and expandable rows next to it, and say in the report which ones were opened. Step 8 of QA-ARC-01 now names the Activities dropdown explicitly.
+
+**Why:** In run 72 the agent reported "Customer archived entries do not show the staff member" after reading only the list under the "Reseller (8)" dropdown on the Activities card. It never opened the dropdown, so "not shown anywhere" was not proven, and a tester reading the bug could not tell that.
+
+**Alternatives considered:**
+- Only fix the test case wording: fixes this case, but the same mistake would repeat on any other page and any other tester's cases.
+- Put the sentence in the site's Rules box: no code change, but it only helps that one site.
+- Make the agent open every dropdown it sees: costs many actions on pages with many controls; the rule applies only when something is about to be reported missing.
+
+**Trade-offs / limitations:** It is an instruction, not a guarantee: the model may still skip it. It can cost a few extra actions when something really is missing. Pages that hide information behind hover or a different screen are still beyond it.
+
+**Key terms:** *Oracle*: the expected result the agent judges against; a wrong or incomplete oracle produces a "bug" that is not one.
+
+**Files touched:** `qa_agent/agent.py`, `tests/test_agent.py`, `cases/staging/customer-archive/01-archive-and-restore-basics.md` (untracked), `docs/DECISIONS.md`
+
+**Interview line:** The agent reported a missing field without opening the dropdown next to it, so I added a general rule to look nearby first and to name what it opened, which makes a "not found" claim checkable.
+
+---
+
 ## [2026-11-03] Give the agent one last turn when its actions run out, and stop rerun false alarms
 
 **What we built:** When a test case or exploration uses up all its actions without calling `finish`, the agent now gets one extra model call that can only call `finish`, so its summary, bugs and "not checked" list are saved. In the last 3 actions every tool result also says "call `finish` now". Both prompts got two rules: a record that already existed before this run is not compared with the test data unless the test asks, and the agent's own action budget is never reported as a bug. The QA-ARC test data no longer includes a phone number.

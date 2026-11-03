@@ -224,6 +224,12 @@ class AgentLoopTest(unittest.TestCase):
             self.assertIn("already existed before this run", prompt)
             self.assertIn("action budget", prompt)
 
+    def test_both_prompts_say_to_open_nearby_dropdowns_before_calling_something_missing(self):
+        # Run 72: "no staff name on Activities" was reported without opening the "Reseller (8)" dropdown on that card.
+        from qa_agent.agent import EXPLORE_PROMPT, SYSTEM_PROMPT
+        for prompt in (SYSTEM_PROMPT, EXPLORE_PROMPT):
+            self.assertIn("dropdowns, filters, tabs", prompt)
+            self.assertIn("you opened", prompt)
 
     def test_after_a_pause_the_model_sees_the_page_as_it_is_now(self):
         seconds = iter([0.0, 0.3, 0.0])  # held before the 2nd step only
