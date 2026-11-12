@@ -4,6 +4,26 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-12] Fix: a Claude Code run failed with "MCP config file not found" when the server used a relative data folder
+
+**What we built:** `ClaudeRunner` now makes its data folder absolute when it is created. Run 115 (the first Claude Code run from the UI on a real site) failed at once with `.../data/claude-cwd/data/claude-cwd/run-115-mcp.json` not found.
+
+**Why:** The server's default is `--data data` (relative). The runner wrote the MCP config under `data/claude-cwd/` and passed Claude Code that relative path, but started Claude Code with that same folder as its working directory, so the path was resolved a second time from there. My tests and my first end-to-end run all used absolute folders, so none of them could see it.
+
+**Alternatives considered:**
+- Resolve only the config path: fixes this one file, but the same trap would return for any other path handed to the child. Making the whole data folder absolute once removes the class of bug.
+- Start Claude Code in the server's own working folder: it would then pick up project files and `CLAUDE.md`, which the scratch folder exists to prevent.
+
+**Trade-offs / limitations:** None noticed; the folder is resolved once, when the runner is created, so it does not follow a later `chdir` (nothing in the server does one).
+
+**Key terms:** *Working directory (cwd)*: the folder a relative path is resolved from. A child process can have a different one from its parent.
+
+**Files touched:** `qa_agent/claude_runner.py`, `tests/test_claude_runner.py`, `docs/DECISIONS.md`
+
+**Interview line:** A relative path handed to a child process that runs in a different folder gets resolved twice; I now make paths absolute before crossing a process boundary, and the regression test runs the fake Claude from a different folder than the server.
+
+---
+
 ## [2026-11-12] Start Claude Code from the web UI, so a tester can run with their own Claude login instead of a model key
 
 **What we built:** An *engine* choice per message in the chat box: our model (the server's key, as before) or the tester's own Claude Code with a model picker. For Claude Code the server creates the run, starts `claude -p ... --mcp-config <qa-agent> --strict-mcp-config --tools ""` as a child process, and Claude Code starts our MCP server, which records into that same run (`QA_AGENT_RUN_ID`). The run manager copies new steps and bugs to the live feed, so the existing UI streaming works unchanged. New: `qa_agent/claude_runner.py`; changes in `jobs.py`, `session.py`, `mcp_server.py`, `server.py`, and the chat box.

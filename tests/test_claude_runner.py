@@ -139,6 +139,21 @@ class RunTest(RunnerBase):
         self.assertEqual(cfg["env"]["PYTHONPATH"], str(self.root / "repo"))
         self.assertEqual(list(cfg["env"]), ["PYTHONPATH", "QA_AGENT_RUN_ID"])               # nothing else is handed over
 
+    def test_a_relative_data_folder_still_gives_claude_a_config_path_that_exists(self):
+        """The server's default is `--data data`. The child runs in data/claude-cwd, so a relative config path
+        would be resolved twice (data/claude-cwd/data/claude-cwd/...): run 115 failed exactly like that."""
+        here = os.getcwd()
+        os.chdir(self.root)
+        self.addCleanup(os.chdir, here)
+        runner = ClaudeRunner(Path("data"), repo_root=self.root / "repo", claude_bin=str(self.fake), mcp_python=self.fake_python)
+        self.assertTrue(runner.data_dir.is_absolute())
+        outcome = runner.run(9, "Staging", "run", "sonnet", on_tick=lambda: None, should_stop=lambda: False)
+        self.assertEqual(outcome.exit_code, 0, outcome.stderr)   # the fake claude opens the config path it was given
+        argv = outcome.result["debug"]["argv"]
+        self.assertTrue(Path(argv[argv.index("--mcp-config") + 1]).is_absolute())
+        self.assertEqual(outcome.result["debug"]["mcp_config"]["mcpServers"]["qa-agent"]["args"][-1],
+                         str((self.root / "data").resolve()))
+
     def test_a_double_quote_in_the_site_name_cannot_break_the_prompt(self):
         argv = self.run_it()[0].result["debug"]["argv"]
         self.assertIn("B5 'staging'", argv[argv.index("-p") + 1])

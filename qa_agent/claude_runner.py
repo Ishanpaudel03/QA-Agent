@@ -83,7 +83,9 @@ class ClaudeRunner:
     def __init__(self, data_dir: Path, repo_root: Optional[Path] = None, claude_bin: Optional[str] = None,
                  mcp_python: Optional[Path] = None, budget_usd: Optional[float] = None,
                  run_limit_s: float = RUN_LIMIT_S):
-        self.data_dir = Path(data_dir)
+        # Absolute from the start: the child runs in another working folder, so a relative path handed to it
+        # (the MCP config file) would be resolved a second time from there and point nowhere.
+        self.data_dir = Path(data_dir).resolve()
         self.repo_root = Path(repo_root) if repo_root else Path(__file__).resolve().parent.parent
         self._claude_bin = claude_bin
         self._mcp_python = mcp_python
@@ -122,7 +124,7 @@ class ClaudeRunner:
         path = self.workdir / f"run-{int(run_id)}-mcp.json"
         path.write_text(json.dumps({"mcpServers": {"qa-agent": {
             "command": str(self.mcp_python()),
-            "args": ["-m", "qa_agent", "mcp", "--data", str(self.data_dir.resolve())],
+            "args": ["-m", "qa_agent", "mcp", "--data", str(self.data_dir)],
             # QA_AGENT_RUN_ID makes qa_start adopt the run the server already created and take its goal, mode and
             # budget from the database, so the model cannot widen its own budget.
             "env": {"PYTHONPATH": str(self.repo_root), "QA_AGENT_RUN_ID": str(int(run_id))}}}}))
