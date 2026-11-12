@@ -35,6 +35,7 @@ QUICK_SETTLE_MS = 250    # the short wait after an action whose result nobody re
 # really blocked (a disabled button, an overlay), and waiting longer only delays the agent finding out.
 # Across runs 41-66, 16 clicks waited the old 5 s and failed: 81 s of waiting for nothing.
 ACTION_TIMEOUT_MS = 2000
+SWITCHED_OFF_MARKER = "the element has pointer-events: none"
 
 # Runs inside ONE frame (the page or an iframe). Finds visible interactive elements, tags them
 # with data-qa-id, and returns a compact description of each. Takes [startId, budget]: ids keep
@@ -232,6 +233,14 @@ _BLOCKED_REASONS = [
 ]
 
 
+def _blocker_of(exc: Exception) -> str | None:
+    """The element Playwright says intercepts the pointer ("<div class=...> intercepts pointer events"), or None."""
+    for line in reversed(str(exc).splitlines()):
+        if "intercepts pointer events" in line:
+            return line.replace("intercepts pointer events", "").strip(" -")
+    return None
+
+
 def _failure_hint(exc: Exception) -> str:
     """Tell the agent WHY an action on an element failed, so it fixes the cause instead of guessing.
 
@@ -243,11 +252,18 @@ def _failure_hint(exc: Exception) -> str:
         return " (more than one element matched that id; use the ids from the latest observation)"
     if "Timeout" not in text:
         return ""
+    if SWITCHED_OFF_MARKER in text:
+        return (" Reason: the element is switched off (it ignores clicks), as pages do for a section that needs "
+                "something else first. Look on the page for a message such as 'complete ... before ...' or for "
+                "a required field, and do that first.")
     for line in reversed(text.splitlines()):
         for marker, reason in _BLOCKED_REASONS:
             if marker in line:
                 if reason is None:  # "<div class="modal-backdrop"> intercepts pointer events"
                     blocker = line.replace("intercepts pointer events", "").strip(" -")[:160]
+                    if blocker.startswith(("<html", "<body")):
+                        return (" Reason: a menu or dialog is open, so the page ignores clicks outside it. "
+                                "Choose an item in it, or press Escape, then try again.")
                     return (f" Reason: something is covering it: {blocker}. Close or finish that first "
                             "(a popup, banner or overlay), then try again.")
                 return f" Reason: {reason}"
@@ -374,6 +390,28 @@ class Browser:
             raise gone from None  # the frame navigated away or was removed since the last observation
         return loc
 
+    def _act(self, element_id, do) -> None:
+        """Run `do(locator)` (a click or a hover). When it fails because something "covers" the element, find out
+        whether the element itself is switched off (`pointer-events: none`, which is how many pages grey out a
+        section until something else is done): then clicks fall through to the element behind it, and Playwright
+        names that unrelated parent as the blocker. Run 106 lost 10 steps on a payment tile like that, on a page
+        that said "Please complete the shipping information before paying"."""
+        loc = self._loc(element_id)
+        try:
+            do(loc)
+        except PlaywrightError as e:
+            blocker = _blocker_of(e)
+            if blocker and not blocker.startswith(("<html", "<body")) and self._is_switched_off(loc):
+                raise PlaywrightError(f"{e}\n  - {SWITCHED_OFF_MARKER}") from None
+            raise
+
+    @staticmethod
+    def _is_switched_off(loc) -> bool:
+        try:
+            return bool(loc.evaluate("el => getComputedStyle(el).pointerEvents === 'none'"))
+        except PlaywrightError:
+            return False
+
     def is_sensitive(self, element_id) -> bool:
         """True for card-like fields (as of the latest observation): never store what is typed in them."""
         try:
@@ -444,7 +482,7 @@ class Browser:
             status = f" (HTTP {resp.status})" if resp else ""
             return f"Navigated to {p.url}{status}"
         if name == "click":
-            self._loc(a["element_id"]).click(timeout=ACTION_TIMEOUT_MS)
+            self._act(a["element_id"], lambda loc: loc.click(timeout=ACTION_TIMEOUT_MS))
             self._settle()
             return f"Clicked [{a['element_id']}]"
         if name == "type":
@@ -463,7 +501,7 @@ class Browser:
             self._settle()
             return f"Selected '{a['option']}' in [{a['element_id']}]"
         if name == "hover":
-            self._loc(a["element_id"]).hover(timeout=ACTION_TIMEOUT_MS)
+            self._act(a["element_id"], lambda loc: loc.hover(timeout=ACTION_TIMEOUT_MS))
             p.wait_for_timeout(300)
             return f"Hovered [{a['element_id']}]"
         if name == "press_key":

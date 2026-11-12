@@ -4,6 +4,26 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-04] Say why a click is blocked: switched-off elements and open menus
+
+**What we built:** When a click or hover fails because something "covers" the element, the browser layer now checks whether the element itself has `pointer-events: none`. If so, the error says the element is switched off and that the page probably needs something else first ("look for a message such as 'complete ... before ...'"). When the blocker is the page itself (`<html>` or `<body>`), the error says a menu or dialog is open and to choose an item or press Escape. Other blockers (a real overlay) keep the old message.
+
+**Why:** In run 106 the payment tile was greyed out because the page said "Please complete the shipping information before paying". Because the tile ignores clicks, the click lands on the parent behind it, so Playwright named an unrelated `<div class="space-y-4">` as the "cover". The agent tried scrolling and clicking again for 10 steps, then left the page. Across today's runs, 10 of 29 errors named `<html>`, which means an open menu or dialog.
+
+**Alternatives considered:**
+- Scroll the element to the middle of the window and retry (for sticky headers): I first planned this, then tested simple sticky and fixed headers and Playwright's own click already handled them, so there was no failure to fix and I did not add it.
+- Force the click (`force=True`): would click the wrong thing and report success.
+
+**Trade-offs / limitations:** The diagnosis is a hint to the model, not a fix: it still has to do the missing step. A page that greys out a section in another way (a covering `div`, a `disabled` attribute) keeps its old message. Sticky bars that really hide a target are not handled yet; if they show up in the run data they need a real example to test with.
+
+**Key terms:** *`pointer-events: none`*: a style that makes an element ignore the mouse, so clicks pass through to whatever is behind it.
+
+**Files touched:** `qa_agent/browser.py`, `tests/test_browser_errors.py`, `docs/DECISIONS.md`
+
+**Interview line:** The agent kept being told an unrelated div "covered" a greyed-out button, so the error now says the button is switched off and that something else must be done first.
+
+---
+
 ## [2026-11-03] Stop the agent touring admin pages: resume note, repeated-page warning, scope rule
 
 **What we built:** Three small guards against a run going round in circles. (1) After a pause, the agent is now told that a person may have changed the page or the logged-in user, to continue from the page as it is, and not to look into who is logged in. (2) From the 3rd arrival at the same page (ignoring the part after `?`), the tool result says "you have now arrived at this page N times, try a different way or finish". (3) Both prompts say: the account you are in is the account the test means; do not open Users, Roles, Settings or billing to find out who you are, and if the test needs a different account, finish BLOCKED and say which.
