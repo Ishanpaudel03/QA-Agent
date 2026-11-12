@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field, field_validator
 from .jobs import RunManager, public_bug, public_step
 from .llm import PROVIDERS
 from .media import LocalMedia
+from .splitter import TooManyCases
 from .store import Store
 
 LOCAL_NAMES = {"127.0.0.1", "localhost", "::1"}
@@ -210,12 +211,15 @@ def create_app(store: Store, media: LocalMedia, runs: RunManager, sessions_dir: 
         """Save your message and start a run for it (one run per test case if it holds several).
         Watch a run at /api/runs/{id}/events."""
         conv = _get("Conversation", store.get_conversation(conversation_id))
+        try:
+            placed = runs.submit_cases(conversation_id, body.mode, body.text, headed=body.show_browser,
+                                       max_steps=body.max_steps)
+        except TooManyCases as e:
+            raise HTTPException(422, str(e))  # before anything is saved: the chat keeps its title and stays empty
         if conv["title"] == "New chat":
             # The first line becomes the title; a test case starts with a Markdown "# Title".
             title = body.text.strip().splitlines()[0].lstrip("# ").strip() or "Untitled chat"
             store.rename_conversation(conversation_id, title[:60])
-        placed = runs.submit_cases(conversation_id, body.mode, body.text, headed=body.show_browser,
-                                   max_steps=body.max_steps)
         if len(placed) > 1:
             store.add_message(conversation_id, "agent",
                               f"Found {len(placed)} test cases. Running them one after another, each with its "
@@ -236,10 +240,13 @@ def create_app(store: Store, media: LocalMedia, runs: RunManager, sessions_dir: 
         old = _get("Run", store.get_run(run_id))
         if old["status"] in ("queued", "running"):
             raise HTTPException(409, "This run hasn't finished yet")
-        placed = runs.submit_cases(old["conversation_id"], body.mode, old["goal"],
-                                   headed=bool(old["headed"]) if body.show_browser is None else body.show_browser,
-                                   max_steps=min(old["max_steps"], 200) if body.max_steps is None else body.max_steps,
-                                   rerun_of=run_id)
+        try:
+            placed = runs.submit_cases(old["conversation_id"], body.mode, old["goal"],
+                                       headed=bool(old["headed"]) if body.show_browser is None else body.show_browser,
+                                       max_steps=min(old["max_steps"], 200) if body.max_steps is None else body.max_steps,
+                                       rerun_of=run_id)
+        except TooManyCases as e:
+            raise HTTPException(422, str(e))
         kind = "a test case" if body.mode == "run" else "an exploration"
         if len(placed) > 1:
             store.add_message(old["conversation_id"], "agent",

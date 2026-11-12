@@ -3,6 +3,7 @@
 A model finds where each case starts and ends, by line number. The code then cuts the ORIGINAL
 text at those lines, so the model can never reword a case or drop a line of it. If anything about
 its answer looks wrong, we return None and the caller runs the whole text as one case, as before.
+A text with more than MAX_CASES cases is the one exception: it is refused (TooManyCases), never run as one.
 """
 
 from __future__ import annotations
@@ -37,6 +38,17 @@ Rules:
 - Lines before the first case that apply to all cases (an introduction, setup notes, "run these in the portal") are NOT part of any case: leave them out of every range.
 - If the whole text is a single test case, report exactly one case."""
 
+class TooManyCases(ValueError):
+    """The text holds more cases than one message may start. The tester has to send them in smaller batches,
+    because running them as one case would silently test only the first (runs 83+), and splitting them all
+    could queue millions of tokens at once."""
+
+    def __init__(self, count: int):
+        super().__init__(f"Found {count} test cases, but at most {MAX_CASES} can be sent at once. "
+                         f"Paste them in batches of {MAX_CASES} or fewer.")
+        self.count = count
+
+
 # The header split_cases writes on every case. A text that starts with it is already one case, so a
 # re-run must not split it again.
 CASE_HEADER = re.compile(r"Case \d+ of \d+: ")
@@ -58,6 +70,8 @@ def split_cases(text: str, client: LLMClient) -> list[str] | None:
     cases = _valid_ranges((call.args or {}).get("cases") if call else None, lines)
     if not cases:
         return None
+    if len(cases) > MAX_CASES:
+        raise TooManyCases(len(cases))
 
     # What comes before the first case is shared context for all of them.
     intro = "\n".join(lines[:cases[0][1] - 1]).strip()
@@ -74,8 +88,9 @@ def split_cases(text: str, client: LLMClient) -> list[str] | None:
 
 def _valid_ranges(cases, lines: list[str]) -> list[tuple[str, int, int]] | None:
     """The model's answer as (title, first, last), or None unless it is exactly right:
-    2 to MAX_CASES cases, in order, inside the text, not overlapping, and no stray text between them."""
-    if not isinstance(cases, list) or not 2 <= len(cases) <= MAX_CASES:
+    2 or more cases, in order, inside the text, not overlapping, and no stray text between them.
+    Too many is checked by the caller: it is an error the tester must hear about, not a doubt."""
+    if not isinstance(cases, list) or len(cases) < 2:
         return None
     out: list[tuple[str, int, int]] = []
     for c in cases:

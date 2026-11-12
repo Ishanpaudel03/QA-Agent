@@ -3,6 +3,7 @@ import { api, type ConversationDetail, type RunMode, type Target } from "../api"
 import { RunCard } from "./RunCard";
 
 const QUEUE_POLL_MS = 3000;
+const MAX_CASES_PER_MESSAGE = 12; // same limit as the server (splitter.MAX_CASES): more is refused with a message
 
 interface Props {
   detail: ConversationDetail;
@@ -316,7 +317,11 @@ function Composer({ conversationId, apiKeySet, onSent }: { conversationId: numbe
           {sending ? "Sending…" : "Send"}
         </button>
       </div>
-      <p className="hint">{mode === "explore" ? "Enter to send · Shift+Enter for a new line" : "Ctrl/⌘ + Enter to send"}</p>
+      <p className="hint">
+        {mode === "explore"
+          ? "Enter to send · Shift+Enter for a new line"
+          : `Ctrl/⌘ + Enter to send · a pasted list is split into one run per test case: up to ${MAX_CASES_PER_MESSAGE} per message, more is rejected`}
+      </p>
     </form>
   );
 }

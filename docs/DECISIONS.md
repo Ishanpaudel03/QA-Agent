@@ -4,6 +4,131 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-03] Stop the agent touring admin pages: resume note, repeated-page warning, scope rule
+
+**What we built:** Three small guards against a run going round in circles. (1) After a pause, the agent is now told that a person may have changed the page or the logged-in user, to continue from the page as it is, and not to look into who is logged in. (2) From the 3rd arrival at the same page (ignoring the part after `?`), the tool result says "you have now arrived at this page N times, try a different way or finish". (3) Both prompts say: the account you are in is the account the test means; do not open Users, Roles, Settings or billing to find out who you are, and if the test needs a different account, finish BLOCKED and say which.
+
+**Why:** Run 91 was the case "as a user without contact update rights". The agent can't log in or out, so it went looking for a restricted user in the Users and Roles pages (one click from "Invite" as Owner). The tester paused it and logged in as the restricted user, but the resume message only said "the page may have changed", so it kept touring Users, Roles and Settings for 27 more steps and never opened a customer.
+
+**Alternatives considered:**
+- Only write the case differently (a saved login for the restricted user): the right way to test permissions, and we recommend it, but it does not stop other cases from looping.
+- A hard stop after N repeated pages: safer for cost, but a legitimate test can return to the same list many times, so a wrong stop would be worse than a nudge.
+- Block admin URLs in code: too rigid; some tests are about those pages.
+
+**Trade-offs / limitations:** The warning and the rules are only text for the model: it can ignore them. The warning can appear on a legitimate test that returns to the same list three times; it costs one sentence. "Same page" ignores query strings, so paging through a list counts as one page.
+
+**Key terms:** *Arrival*: an action after which the browser is on a different page than before it. *Resume note*: the message the agent gets when a paused run continues.
+
+**Files touched:** `qa_agent/agent.py`, `tests/test_agent.py`, `docs/DECISIONS.md`
+
+**Interview line:** A run looped through admin pages because it did not know a person had switched its account, so I told it what a pause means, added a repeated-page warning, and set a scope rule for admin pages.
+
+---
+
+## [2026-11-03] A Create dialog counts as creating; leftover state is not a bug; remind about cleanup at 12 actions left
+
+**What we built:** Both prompts now say that a button which creates a record (Create, Add, Save, Submit, Place order) is the "final create button" even inside a small dialog that only asks for a title; leftover state goes in the summary under "Left behind", not in the bug list; and before reporting that a record "appeared by itself", check your own last click. At 12 actions left, one reminder tells the agent to restore anything the test says to put back. Case QA-ARC-04 no longer has the quote picker or the extra archive/restore step 10.
+
+**Why:** In run 81 the agent confirmed "Create New Quote" in a title dialog, creating draft quote #3942, then reported that the app "silently persisted" it. It also spent its last steps re-archiving a customer, ran out of actions, and reported the customer left archived as a major bug.
+
+**Alternatives considered:**
+- A code-level ban on clicking buttons named Create: it would also block legitimate steps (case 04 itself presses Create Customer to trigger the restore box).
+- Only change the test case: fixes one case; the same mistake would return elsewhere.
+
+**Trade-offs / limitations:** Prompt rules, not locks. The model can still press a Create button. Nothing in the code knows which records a test created, so the cleanup reminder is general.
+
+**Key terms:** *Left behind*: state the test changed and did not put back (an archived customer, a created record).
+
+**Files touched:** `qa_agent/agent.py`, `tests/test_agent.py`, `cases/staging/customer-archive/04-*.md` (untracked), `docs/DECISIONS.md`, `docs/GLOSSARY.md`
+
+**Interview line:** The agent created a record through a small dialog and blamed the app, so the prompt now treats any create button as creating, and its own leftovers are reported as notes, not bugs.
+
+---
+
+## [2026-11-03] Refuse a message with more than 12 test cases instead of running it as one
+
+**What we built:** If a pasted list in test-case mode holds more than 12 test cases, the server now answers with a clear message ("Found 20 test cases, but at most 12 can be sent at once. Paste them in batches of 12 or fewer.") and starts nothing. The message shows in the chat's input area, the chat keeps its name and stays empty, and the same check covers "Run again as a test case". The input hint now says that a list is split into one run per case, up to 12, and more is rejected. The splitter raises `TooManyCases` (`qa_agent/splitter.py`); the two endpoints turn it into HTTP 422.
+
+**Why:** In run 83 the tester pasted 20 cases. The splitter found all 20, then rejected the answer because the cap is 12, and the caller quietly ran the whole text as one case. One run, one step budget and one verdict for 20 cases, with no sign of what happened.
+
+**Alternatives considered:**
+- Raise the cap to about 25: it splits correctly, but one message could queue about 15 million tokens (each case costs 600k to 860k input tokens).
+- Split the first 12 and ask about the rest: more code, and the tester then has to track what is left.
+- Count cases in the browser before sending: the browser can't count cases in free text, only the model can, so the server has to decide.
+
+**Trade-offs / limitations:** The check happens after a model call, so a rejected message still costs one small splitting call. A text whose split the model gets wrong (overlapping lines, stray text) is still run as one case, as before; only a clean answer with more than 12 cases is refused. The limit (12) is written in two places, `MAX_CASES` in the splitter and `MAX_CASES_PER_MESSAGE` in `ChatView.tsx`, and must be changed together.
+
+**Key terms:** *HTTP 422*: "the request was understood but its content is not acceptable"; the browser shows the message in the reply. *Cap*: a fixed upper limit that protects cost.
+
+**Files touched:** `qa_agent/splitter.py`, `qa_agent/jobs.py`, `qa_agent/server.py`, `web/src/components/ChatView.tsx`, `tests/test_splitter.py`, `tests/test_server.py`, `docs/DECISIONS.md`
+
+**Interview line:** A silent fallback turned 20 test cases into one run, so I made the limit explicit: the server refuses over-the-cap input with a clear message and starts nothing.
+
+---
+
+## [2026-11-03] A pasted `url:` line can no longer send a run to a different site than the one chosen
+
+**What we built:** In the web app, a test case's `url:` line is now used as the start page only when it is on the same host as the chosen site. A `url:` line for any other host is ignored and the chosen site's own URL is used. The function is `start_url()` in `qa_agent/jobs.py`.
+
+**Why:** Runs 73 to 77 were meant for the "Customer archive" feature branch, but the pasted cases carried `url: https://shop-a5it.sta5sync.com/reseller` (my mistake in the case files). The old code let that line override the chosen site, so the agent opened the main staging site, where the saved login does not apply, and every run ended BLOCKED with "Not logged in".
+
+**Alternatives considered:**
+- Ignore the `url:` line in the web app completely: simplest, but a test could no longer say "start on /reseller/orders" on the chosen site.
+- Keep the override and only show a warning: the run would still go to the wrong environment unless the tester notices.
+- Compare the whole origin instead of the host: stricter, but a http/https or port difference on the same site would then block a legitimate start page.
+
+**Trade-offs / limitations:** The override is silent: if a case names another site, the agent goes to the chosen site and the run gives no message about it. The command line is unchanged (it still uses the `url:` line of each file). Sub-domains count as different hosts, so feature-branch sites and the main site never mix.
+
+**Key terms:** *Host*: the site's name part of a URL (`shop.example.com`), without the path. *Environment*: one deployed copy of the app (main staging, a feature branch); logins are saved per host.
+
+**Files touched:** `qa_agent/jobs.py`, `tests/test_server.py`, `tests/test_pause_flow.py`, `cases/staging/customer-archive/01..05-*.md` (untracked), `docs/DECISIONS.md`
+
+**Interview line:** A pasted test case silently sent the agent to the wrong environment, so the start page is now accepted only on the site the tester selected.
+
+---
+
+## [2026-11-03] Tell the agent to look in nearby dropdowns before it calls something missing
+
+**What we built:** Both prompts now say: before reporting that something expected is missing (a name, a column, a button, a value), open the dropdowns, filters, tabs, "more" menus and expandable rows next to it, and say in the report which ones were opened. Step 8 of QA-ARC-01 now names the Activities dropdown explicitly.
+
+**Why:** In run 72 the agent reported "Customer archived entries do not show the staff member" after reading only the list under the "Reseller (8)" dropdown on the Activities card. It never opened the dropdown, so "not shown anywhere" was not proven, and a tester reading the bug could not tell that.
+
+**Alternatives considered:**
+- Only fix the test case wording: fixes this case, but the same mistake would repeat on any other page and any other tester's cases.
+- Put the sentence in the site's Rules box: no code change, but it only helps that one site.
+- Make the agent open every dropdown it sees: costs many actions on pages with many controls; the rule applies only when something is about to be reported missing.
+
+**Trade-offs / limitations:** It is an instruction, not a guarantee: the model may still skip it. It can cost a few extra actions when something really is missing. Pages that hide information behind hover or a different screen are still beyond it.
+
+**Key terms:** *Oracle*: the expected result the agent judges against; a wrong or incomplete oracle produces a "bug" that is not one.
+
+**Files touched:** `qa_agent/agent.py`, `tests/test_agent.py`, `cases/staging/customer-archive/01-archive-and-restore-basics.md` (untracked), `docs/DECISIONS.md`
+
+**Interview line:** The agent reported a missing field without opening the dropdown next to it, so I added a general rule to look nearby first and to name what it opened, which makes a "not found" claim checkable.
+
+---
+
+## [2026-11-03] Give the agent one last turn when its actions run out, and stop rerun false alarms
+
+**What we built:** When a test case or exploration uses up all its actions without calling `finish`, the agent now gets one extra model call that can only call `finish`, so its summary, bugs and "not checked" list are saved. In the last 3 actions every tool result also says "call `finish` now". Both prompts got two rules: a record that already existed before this run is not compared with the test data unless the test asks, and the agent's own action budget is never reported as a bug. The QA-ARC test data no longer includes a phone number.
+
+**Why:** In run 70 the agent used all 40 actions, so only the canned "Step limit reached" text was saved. Real findings it had noticed (Edit still shown on an archived customer) were lost, and nothing recorded that the form had rejected the phone number. In run 71 (a rerun) the customer already existed without a phone, and the agent reported "Phone: Not provided" as a bug against the test data. It also reported its own budget as a major bug. The first cause was my test data (`+1 555 010 0101` is not accepted by the form); the other two were gaps in the agent.
+
+**Alternatives considered:**
+- A "setup notes" field the next run is told about: handles the rerun case best, but needs a database change and a UI line; the wrap-up already puts the same facts in the summary that the next run in the chat is shown.
+- A "Not a bug" button that hides a bug and teaches the agent: useful later, but the biggest change (database, API, UI) for a problem the two cheaper fixes may already remove.
+- A `report_bug` tool in test-case mode: saves bugs the moment they are found, but changes how test cases report; the wrap-up turn covers the lost-at-the-limit case.
+
+**Trade-offs / limitations:** The wrap-up costs one more model call, and it can only report what the agent remembers from its conversation; a long run's old page text is already trimmed. The prompt rules are instructions, not guarantees: the model can still report a difference on an old record. A wrap-up never gives PASS for a test case, because the budget ran out.
+
+**Key terms:** *Wrap-up turn*: one last model call, offered only the `finish` tool, after the action budget is spent. *Precondition drift*: a record left by an earlier run differs from the test data, so a rerun sees a "difference" that is not a bug.
+
+**Files touched:** `qa_agent/agent.py`, `tests/test_agent.py`, `cases/staging/customer-archive/01..05-*.md` (untracked), `docs/DECISIONS.md`, `docs/GLOSSARY.md`
+
+**Interview line:** A rerun reported a bug that my own test data caused, and a run that hit its step limit lost its findings, so I added a last "report what you found" turn and told the agent not to judge records it did not create.
+
+---
+
 ## [2026-11-03] Choose the listed elements by what is on screen, and say when the list is cut
 
 **What we built:** The agent is still shown at most 150 controls, but when a page has more, the 150 are chosen on-screen first, then below or beside the visible area, in page order within that set. The observation now says when controls were left out ("+13 more elements ... not listed ... Do not guess ids").

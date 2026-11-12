@@ -4,7 +4,7 @@ so these tests check that the code turns them into verbatim cases and rejects an
 import unittest
 
 from qa_agent.llm import LLMClient, LLMError, Reply, ToolCall
-from qa_agent.splitter import MAX_CASES, MIN_CHARS, split_cases, _quick
+from qa_agent.splitter import MAX_CASES, MIN_CHARS, TooManyCases, split_cases, _quick
 
 TEXT = "\n".join([
     "Test cases for the reseller portal",                                                    # 1
@@ -101,10 +101,27 @@ class SplitCasesTest(unittest.TestCase):
         text = TEXT + "\nNotes: nobody reads these, but they are not part of any case."
         self.assertIsNone(self.split(THREE, text))
 
-    def test_more_than_the_cap_is_refused(self):
-        lines = [f"Case {i} - Steps: do {i}. Expected: ok {i}." for i in range(1, MAX_CASES + 2)]
-        cases = [{"title": f"c{i}", "first_line": i, "last_line": i} for i in range(1, MAX_CASES + 2)]
-        self.assertIsNone(self.split(cases, "\n".join(lines)))
+    def many(self, n):
+        lines = [f"Case {i} - Steps: do {i}. Expected: ok {i}." for i in range(1, n + 1)]
+        cases = [{"title": f"c{i}", "first_line": i, "last_line": i} for i in range(1, n + 1)]
+        return cases, "\n".join(lines)
+
+    def test_more_than_the_cap_is_refused_with_a_message_not_run_as_one_case(self):
+        # Run 83: 20 cases were pasted, the splitter said "too many", and everything ran as ONE case.
+        cases, text = self.many(MAX_CASES + 1)
+        with self.assertRaises(TooManyCases) as ctx:
+            self.split(cases, text)
+        self.assertEqual(ctx.exception.count, MAX_CASES + 1)
+        self.assertIn(f"Found {MAX_CASES + 1} test cases, but at most {MAX_CASES} can be sent at once", str(ctx.exception))
+
+    def test_exactly_the_cap_is_still_split(self):
+        cases, text = self.many(MAX_CASES)
+        self.assertEqual(len(self.split(cases, text)), MAX_CASES)
+
+    def test_a_doubtful_answer_with_too_many_cases_is_still_just_no_split(self):
+        cases, text = self.many(MAX_CASES + 1)
+        cases[3]["first_line"] = 1  # overlaps: the model's answer cannot be trusted, so no message about counts
+        self.assertIsNone(self.split(cases, text))
 
     def test_no_tool_call_or_a_provider_error_means_no_split(self):
         text_only = Reply(text="Here are the cases...", tool_calls=[], message={})

@@ -85,10 +85,11 @@ class PauseFlowTest(unittest.TestCase):
         runs = RunManager(store, LocalMedia(Path(tmp.name) / "runs"), make_client=lambda: model,
                           model_label="fake:scripted")
         self.addCleanup(runs.shutdown)
-        target = store.create_target("Demo", "https://demo.example.com")
+        shop = (ROOT / "demo" / "shop.html").as_uri()
+        target = store.create_target("Demo", shop)  # the chosen site is the demo page: a `url:` line only counts on the chosen site
         chat = store.create_conversation(target["id"], "New chat")
 
-        goal = f"# Add to cart\nurl: {(ROOT / 'demo' / 'shop.html').as_uri()}\n\n## Steps\n1. Add the T-Shirt\n2. Open the cart"
+        goal = f"# Add to cart\nurl: {shop}\n\n## Steps\n1. Add the T-Shirt\n2. Open the cart"
         run = runs.submit(chat["id"], "run", goal)
         steps = lambda: len(store.list_steps(run["id"]))
         statuses = lambda: [e["data"]["status"] for e in runs._events[run["id"]] if e["type"] == "status"]
