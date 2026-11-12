@@ -1,0 +1,4 @@
+# Optional: only for `python -m qa_agent mcp` (use from Claude Code / Cursor). The mcp package needs Python 3.10+;
+# the rest of the project still runs on 3.9. Kept on the 1.x line, whose server API this code is written for.
+-r requirements.txt
+mcp>=1.30,<2

@@ -1,0 +1,139 @@
+"""The MCP layer: tool list, tool calls through a real MCP client session (in memory), and one real stdio start.
+
+Skipped when the optional `mcp` package is not installed (it needs Python 3.10+; see requirements-mcp.txt).
+"""
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+try:
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    from qa_agent.mcp_server import ALL_TOOLS, QAService, build_server
+    HAVE_MCP = True
+except ImportError:
+    HAVE_MCP = False
+
+from qa_agent.agent import TOOLS
+from qa_agent.media import LocalMedia
+from qa_agent.store import Store
+from tests.test_session import FakeBrowser
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def text_of(result) -> str:
+    return "\n".join(c.text for c in result.content if c.type == "text")
+
+
+@unittest.skipUnless(HAVE_MCP, "the mcp package is not installed (Python 3.10+, requirements-mcp.txt)")
+class McpToolsTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        FakeBrowser.instances, FakeBrowser.sensitive, FakeBrowser.after = [], set(), {}
+        FakeBrowser.screenshot_fails = FakeBrowser.start_fails = False
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.store, self.media = Store(root / "qa.db"), LocalMedia(root / "runs")
+        self.store.create_target("Staging", "https://staging.example.com")
+        self.service = QAService(self.store, self.media, browser_factory=FakeBrowser)
+
+    def tearDown(self):
+        self.service.shutdown()
+        self.tmp.cleanup()
+
+    def connect(self):
+        return create_connected_server_and_client_session(build_server(self.service))
+
+    async def test_the_tool_list_is_the_loops_browser_tools_plus_the_qa_tools(self):
+        async with self.connect() as client:
+            names = [t.name for t in (await client.list_tools()).tools]
+        browser = [t["name"] for t in TOOLS if t["name"] != "finish"]
+        self.assertEqual(names[:len(browser)], browser)
+        self.assertEqual(set(names[len(browser):]), {"qa_list_sites", "qa_start", "qa_report_bug", "qa_finish",
+                                                     "qa_list_runs", "qa_get_run", "qa_list_bugs"})
+        self.assertEqual(len(names), len(ALL_TOOLS))
+
+    async def test_a_whole_session_through_the_protocol_is_saved_as_a_run(self):
+        async with self.connect() as client:
+            sites = await client.call_tool("qa_list_sites", {})
+            self.assertIn('"name": "Staging"', text_of(sites))
+            self.assertIn('"logged_in": false', text_of(sites))
+            started = await client.call_tool("qa_start", {"site": "staging", "goal": "Add an item", "max_steps": 5})
+            self.assertFalse(started.isError)
+            self.assertIn("Run #1. You have 5 actions.", text_of(started))
+            clicked = await client.call_tool("click", {"element_id": 1})
+            self.assertIn("[actions left: 4]", text_of(clicked))
+            shot = await client.call_tool("screenshot", {})
+            self.assertEqual([c.type for c in shot.content], ["text", "image"])
+            await client.call_tool("qa_report_bug", {"title": "Bad total", "severity": "major", "steps_to_reproduce": ["x"],
+                                                     "expected": "a", "actual": "b", "evidence": "c"})
+            done = await client.call_tool("qa_finish", {"verdict": "FAIL", "summary": "Total is wrong", "checks": []})
+            self.assertIn("Session finished: FAIL", text_of(done))
+            run = await client.call_tool("qa_get_run", {"run_id": 1})
+            self.assertIn('"verdict": "FAIL"', text_of(run))
+            self.assertNotIn("local:", text_of(run))          # no storage references leave the server
+            bugs = await client.call_tool("qa_list_bugs", {"run_id": 1})
+            self.assertIn("Bad total", text_of(bugs))
+            runs = await client.call_tool("qa_list_runs", {})
+            self.assertIn('"status": "done"', text_of(runs))
+        self.assertEqual(self.store.get_run(1)["status"], "done")
+
+    async def test_errors_come_back_as_tool_errors_not_crashes(self):
+        async with self.connect() as client:
+            no_session = await client.call_tool("click", {"element_id": 1})
+            self.assertTrue(no_session.isError)
+            self.assertIn("call qa_list_sites, then qa_start", text_of(no_session))
+            unknown = await client.call_tool("qa_start", {"site": "nope", "goal": "x"})
+            self.assertTrue(unknown.isError)
+            self.assertIn("Known sites: Staging (id 1)", text_of(unknown))
+            bad_args = await client.call_tool("click", {"element_id": "not a number"})
+            self.assertTrue(bad_args.isError)
+            await client.call_tool("qa_start", {"site": 1, "goal": "x"})
+            second = await client.call_tool("qa_start", {"site": 1, "goal": "y"})
+            self.assertTrue(second.isError)
+            self.assertIn("still open", text_of(second))
+
+    async def test_navigating_off_site_is_refused_through_the_protocol(self):
+        async with self.connect() as client:
+            await client.call_tool("qa_start", {"site": 1, "goal": "x"})
+            out = await client.call_tool("navigate", {"url": "https://evil.example.org"})
+            self.assertIn("refused", text_of(out))
+
+    async def test_closing_the_connection_closes_the_browser_and_marks_the_run(self):
+        async with self.connect() as client:
+            await client.call_tool("qa_start", {"site": 1, "goal": "x"})
+        self.assertEqual(self.store.get_run(1)["status"], "cancelled")
+        self.assertTrue(FakeBrowser.instances[0].closed)
+
+    async def test_an_idle_session_is_closed(self):
+        async with self.connect() as client:
+            await client.call_tool("qa_start", {"site": 1, "goal": "x"})
+            self.assertFalse(self.service.abort_if_idle(limit_s=3600))
+            self.assertTrue(self.service.abort_if_idle(limit_s=-1))
+            self.assertEqual(self.store.get_run(1)["status"], "cancelled")
+            again = await client.call_tool("click", {"element_id": 1})
+            self.assertTrue(again.isError)
+
+
+@unittest.skipUnless(HAVE_MCP, "the mcp package is not installed (Python 3.10+, requirements-mcp.txt)")
+class McpStdioTest(unittest.IsolatedAsyncioTestCase):
+    async def test_the_real_command_starts_over_stdio_and_keeps_stdout_clean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            params = StdioServerParameters(command=sys.executable, args=["-m", "qa_agent", "mcp", "--data", tmp], cwd=str(ROOT))
+            async with stdio_client(params) as (read, write):
+                async with ClientSession(read, write) as client:
+                    info = await client.initialize()
+                    self.assertEqual(info.serverInfo.name, "qa-agent")
+                    self.assertIn("qa_start", info.instructions)
+                    tools = await client.list_tools()
+                    self.assertIn("qa_start", [t.name for t in tools.tools])
+                    sites = await client.call_tool("qa_list_sites", {})
+                    self.assertEqual(text_of(sites).strip(), "[]")
+
+
+if __name__ == "__main__":
+    unittest.main()

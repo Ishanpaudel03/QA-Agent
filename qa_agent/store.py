@@ -274,6 +274,10 @@ class Store:
     def list_runs(self, conversation_id: int) -> list[dict]:
         return self._all("SELECT * FROM runs WHERE conversation_id = ? ORDER BY id", (conversation_id,))
 
+    def recent_runs(self, limit: int = 10) -> list[dict]:
+        """The newest runs across all chats (for the MCP server's run list)."""
+        return self._all("SELECT * FROM runs ORDER BY id DESC LIMIT ?", (max(1, min(int(limit), 50)),))
+
     def update_run(self, run_id: int, **fields) -> dict | None:
         if fields:
             with self._conn() as db:
