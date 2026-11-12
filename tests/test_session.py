@@ -147,6 +147,42 @@ class StartTest(SessionBase):
         self.assertEqual(self.session(max_steps=0).max_steps, 1)
 
 
+class AdoptTest(SessionBase):
+    """A run the web server created (Claude Code launched from the UI): the session records into it."""
+
+    def prepared_run(self, goal="Add one item", mode="run", max_steps=7):
+        conv = self.store.create_conversation(self.target["id"], "A chat")
+        run = self.store.create_run(conv["id"], mode, goal, "claude-code:sonnet", max_steps=max_steps)
+        self.store.update_run(run["id"], status="running")
+        self.store.add_message(conv["id"], "user", goal, run_id=run["id"])
+        return conv, run
+
+    def test_nothing_new_is_created_and_everything_goes_into_the_existing_run(self):
+        conv, run = self.prepared_run()
+        s = QASession(self.store, self.media, self.target, run["goal"], mode=run["mode"], max_steps=run["max_steps"],
+                      model_label=run["model"], browser_factory=FakeBrowser, adopt_run=run)
+        self.sessions.append(s)
+        s.start()
+        s.act("click", {"element_id": 1})
+        s.finish({"verdict": "PASS", "summary": "ok", "checks": []})
+        self.assertEqual(len(self.store.list_conversations()), 1)
+        self.assertEqual([r["id"] for r in self.store.list_runs(conv["id"])], [run["id"]])
+        self.assertEqual(len(self.store.list_steps(run["id"])), 1)
+        done = self.store.get_run(run["id"])
+        self.assertEqual((done["status"], done["verdict"], done["model"]), ("done", "PASS", "claude-code:sonnet"))
+        roles = [m["role"] for m in self.store.list_messages(conv["id"])]
+        self.assertEqual(roles, ["user", "agent"])   # the tester's message was already there; only the result is added
+
+    def test_the_budget_is_the_runs_own(self):
+        _, run = self.prepared_run(max_steps=1)
+        s = QASession(self.store, self.media, self.target, run["goal"], max_steps=run["max_steps"],
+                      browser_factory=FakeBrowser, adopt_run=run)
+        self.sessions.append(s)
+        s.start()
+        s.act("click", {"element_id": 1})
+        self.assertIn("budget (1) is used up", s.act("click", {"element_id": 1}).text)
+
+
 class ActTest(SessionBase):
     def test_an_action_returns_the_result_the_page_and_the_budget_and_is_recorded(self):
         s = self.session()

@@ -120,6 +120,59 @@ class McpToolsTest(unittest.IsolatedAsyncioTestCase):
 
 
 @unittest.skipUnless(HAVE_MCP, "the mcp package is not installed (Python 3.10+, requirements-mcp.txt)")
+class AdoptedRunTest(unittest.IsolatedAsyncioTestCase):
+    """The web UI launched Claude Code for run N: qa_start must record into it and ignore what the model sends."""
+
+    def setUp(self):
+        FakeBrowser.instances, FakeBrowser.sensitive, FakeBrowser.after = [], set(), {}
+        FakeBrowser.screenshot_fails = FakeBrowser.start_fails = False
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.store, self.media = Store(root / "qa.db"), LocalMedia(root / "runs")
+        self.target = self.store.create_target("Staging", "https://staging.example.com")
+        self.other = self.store.create_target("Other", "https://other.example.com")
+        conv = self.store.create_conversation(self.target["id"], "chat")
+        self.run = self.store.create_run(conv["id"], "run", "THE REAL TEST CASE", "claude-code:opus", max_steps=3)
+        self.store.update_run(self.run["id"], status="running")
+        self.service = QAService(self.store, self.media, browser_factory=FakeBrowser, adopt_run_id=self.run["id"])
+
+    def tearDown(self):
+        self.service.shutdown()
+        self.tmp.cleanup()
+
+    def connect(self):
+        return create_connected_server_and_client_session(build_server(self.service))
+
+    async def test_qa_start_ignores_the_models_arguments_and_uses_the_runs_own(self):
+        async with self.connect() as client:
+            out = await client.call_tool("qa_start", {"site": "Other", "goal": "SOMETHING ELSE", "mode": "explore",
+                                                      "max_steps": 200, "show_browser": True})
+            text = text_of(out)
+            self.assertIn("THE REAL TEST CASE", text)
+            self.assertNotIn("SOMETHING ELSE", text)
+            self.assertIn("You have 3 actions", text)
+            self.assertIn("<test_case>", text)                                      # mode run, not the requested explore
+            self.assertEqual(FakeBrowser.instances[0].executed[0][1]["url"], "https://staging.example.com")
+            self.assertEqual(len(self.store.list_runs(self.store.get_run(self.run["id"])["conversation_id"])), 1)
+            self.assertEqual(len(self.store.list_conversations()), 1)
+
+    async def test_it_serves_one_run_only(self):
+        async with self.connect() as client:
+            await client.call_tool("qa_start", {"site": 1, "goal": "x"})
+            await client.call_tool("qa_finish", {"verdict": "PASS", "summary": "ok", "checks": []})
+            again = await client.call_tool("qa_start", {"site": 1, "goal": "x"})
+            self.assertTrue(again.isError)
+            self.assertIn("already been started", text_of(again))
+
+    async def test_a_run_that_is_not_waiting_for_a_session_is_refused(self):
+        self.store.update_run(self.run["id"], status="done")
+        async with self.connect() as client:
+            out = await client.call_tool("qa_start", {"site": 1, "goal": "x"})
+            self.assertTrue(out.isError)
+            self.assertIn("not waiting for a session", text_of(out))
+
+
+@unittest.skipUnless(HAVE_MCP, "the mcp package is not installed (Python 3.10+, requirements-mcp.txt)")
 class McpStdioTest(unittest.IsolatedAsyncioTestCase):
     async def test_the_real_command_starts_over_stdio_and_keeps_stdout_clean(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -80,8 +81,13 @@ class QAService:
     """The tool handlers, kept apart from the protocol so tests can call them directly."""
 
     def __init__(self, store: Store, media: LocalMedia, headed: bool = False,
-                 browser_factory: Callable[..., Browser] = Browser):
+                 browser_factory: Callable[..., Browser] = Browser, adopt_run_id: Optional[int] = None):
         self.store, self.media, self.headed, self.browser_factory = store, media, headed, browser_factory
+        # Set when the web UI launched Claude Code for one specific run (see claude_runner.py). Then qa_start
+        # does not create anything: it records into that run, and its goal, mode, budget and window setting
+        # come from the database, so the connected model cannot change them.
+        self.adopt_run_id = adopt_run_id
+        self._adopted = False
         self._lock = threading.Lock()
         self.session: Optional[QASession] = None
 
@@ -99,10 +105,30 @@ class QAService:
             if self.session is not None and not self.session.ended:
                 raise SessionError(f"run #{self.session.run['id']} is still open: call qa_finish first "
                                    "(only one session at a time, because there is one browser)")
+        if self.adopt_run_id is not None:
+            return self._start_adopted()
         target = self._find_site(args.get("site"))
         s = QASession(self.store, self.media, target, str(args.get("goal", "")), mode=args.get("mode", "run"),
                       max_steps=int(args.get("max_steps") or 40), headed=bool(args.get("show_browser", self.headed)),
                       browser_factory=self.browser_factory)
+        text = s.start()
+        with self._lock:
+            self.session = s
+        return text
+
+    def _start_adopted(self) -> str:
+        with self._lock:
+            if self._adopted:
+                raise SessionError("this connection serves one run, and it has already been started")
+            self._adopted = True
+        run = self.store.get_run(self.adopt_run_id)
+        if run is None or run["status"] != "running":
+            raise SessionError(f"run #{self.adopt_run_id} is not waiting for a session")
+        conv = self.store.get_conversation(run["conversation_id"])
+        target = self.store.get_target(conv["target_id"])
+        s = QASession(self.store, self.media, target, run["goal"], mode=run["mode"], max_steps=run["max_steps"],
+                      headed=bool(run["headed"]), model_label=run["model"], browser_factory=self.browser_factory,
+                      adopt_run=run)
         text = s.start()
         with self._lock:
             self.session = s
@@ -203,7 +229,9 @@ def build_server(service: QAService) -> Server:
 
 def serve_stdio(data_dir: Path, headed: bool = False) -> None:
     data_dir = Path(data_dir)
-    service = QAService(Store(data_dir / "qa.db"), LocalMedia(data_dir / "runs"), headed=headed)
+    adopt = os.environ.get("QA_AGENT_RUN_ID", "").strip()
+    service = QAService(Store(data_dir / "qa.db"), LocalMedia(data_dir / "runs"), headed=headed,
+                        adopt_run_id=int(adopt) if adopt.isdigit() else None)
     server = build_server(service)
 
     async def main() -> None:

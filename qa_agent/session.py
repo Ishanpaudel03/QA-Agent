@@ -121,7 +121,7 @@ class _BrowserThread:
 class QASession:
     def __init__(self, store: Store, media: LocalMedia, target: dict, goal: str, mode: str = "run",
                  max_steps: int = 40, headed: bool = False, model_label: str = "mcp-client",
-                 browser_factory: Callable[..., Browser] = Browser):
+                 browser_factory: Callable[..., Browser] = Browser, adopt_run: Optional[dict] = None):
         if mode not in ("run", "explore"):
             raise SessionError("mode must be 'run' (a test case) or 'explore'")
         if not goal.strip():
@@ -130,6 +130,7 @@ class QASession:
         self.goal, self.mode, self.headed, self.model_label = goal, mode, headed, model_label
         self.max_steps = max(1, min(int(max_steps), MAX_STEPS_LIMIT))
         self._factory = browser_factory
+        self._adopt = adopt_run   # a run the web server created for us (Claude Code launched from the UI)
         self._lock = threading.RLock()   # one request at a time: the browser is one tab
         self._thread: Optional[_BrowserThread] = None
         self.run: Optional[dict] = None
@@ -154,11 +155,15 @@ class QASession:
             url = start_url(self.goal, self.mode, self.target["base_url"])
             self.case = TestCase(path=Path("mcp-session"), title=self.goal.strip().splitlines()[0][:80],
                                  url=url, body=self.goal)
-            self.conversation = self.store.create_conversation(self.target["id"], f"MCP: {self.case.title}"[:200])
-            self.run = self.store.create_run(self.conversation["id"], self.mode, self.goal, self.model_label,
-                                             headed=self.headed, max_steps=self.max_steps)
-            self.store.update_run(self.run["id"], status="running")
-            self.store.add_message(self.conversation["id"], "user", self.goal, run_id=self.run["id"])
+            if self._adopt:   # the run, its chat and the tester's message already exist: record into them
+                self.run = self._adopt
+                self.conversation = self.store.get_conversation(self.run["conversation_id"])
+            else:
+                self.conversation = self.store.create_conversation(self.target["id"], f"MCP: {self.case.title}"[:200])
+                self.run = self.store.create_run(self.conversation["id"], self.mode, self.goal, self.model_label,
+                                                 headed=self.headed, max_steps=self.max_steps)
+                self.store.update_run(self.run["id"], status="running")
+                self.store.add_message(self.conversation["id"], "user", self.goal, run_id=self.run["id"])
             self.art = self.media.run_dir(self.run["id"])
             login = self.target.get("session_path")
             login = Path(login) if login and Path(login).is_file() else None   # the file is used, never shown

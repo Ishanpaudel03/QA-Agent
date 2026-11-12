@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 from .agent import CaseResult, run_case
 from .browser import Browser
 from .cases import URL_RE, TestCase
+from .claude_runner import CLAUDE_PREFIX, ClaudeRunner, check_model
 from .llm import LLMClient, LLMError
 from .media import LocalMedia
 from .report import ICON, collect_bugs, write_case_report
@@ -74,6 +75,17 @@ def build_brief(text: str, target: dict, earlier_runs: list[dict], earlier_bugs:
     return "\n\n".join(parts)
 
 
+def _claude_failure(outcome) -> str:
+    """The chat message for a Claude Code run that ended without finishing its test."""
+    said = ((outcome.result or {}).get("result") or "").strip() or outcome.stderr.strip()
+    head = "**Claude Code stopped before finishing the test.**"
+    if "log" in said.lower() and ("login" in said.lower() or "logged in" in said.lower()):
+        head += " It looks like you are not logged in: run `claude` once in a terminal and log in, then try again."
+    elif outcome.exit_code is None:
+        head += " It could not be started."
+    return f"{head}\n\n{said[:600]}" if said else head
+
+
 def agent_message(r: CaseResult, mode: str, bug_count: int, auto_count: int, cancelled: bool) -> str:
     """The chat reply that closes a run."""
     head = "Cancelled" if cancelled else ICON.get(r.verdict, r.verdict)
@@ -89,11 +101,13 @@ class RunManager:
     def __init__(self, store: Store, media: LocalMedia, make_client: Callable[[], LLMClient],
                  model_label: str, max_steps: int = 40, headed_default: bool = False,
                  run_case_fn: Callable[..., CaseResult] = run_case,
-                 browser_factory: Callable[..., Browser] = Browser):
+                 browser_factory: Callable[..., Browser] = Browser,
+                 claude_runner: Optional[ClaudeRunner] = None):
         self.store, self.media = store, media
         self.make_client, self.model_label = make_client, model_label
         self.max_steps, self.headed_default = max_steps, headed_default  # used when a request doesn't say
         self.run_case_fn, self.browser_factory = run_case_fn, browser_factory
+        self.claude = claude_runner   # None: this server cannot start Claude Code runs
 
         self._queue: "queue.Queue[Optional[int]]" = queue.Queue()
         self._cancel: set[int] = set()
@@ -109,9 +123,19 @@ class RunManager:
 
     # ---------- used by the API ----------
 
+    def claude_status(self) -> tuple[bool, str]:
+        """Can a run use the tester's Claude Code? (usable, the reason when not)."""
+        if self.claude is None:
+            return False, "Claude Code runs are not set up on this server."
+        return self.claude.availability()
+
     def submit(self, conversation_id: int, mode: str, text: str, headed: Optional[bool] = None,
-               max_steps: Optional[int] = None, rerun_of: Optional[int] = None) -> dict:
-        run = self.store.create_run(conversation_id, mode, text, self.model_label,
+               max_steps: Optional[int] = None, rerun_of: Optional[int] = None,
+               claude_model: Optional[str] = None) -> dict:
+        """Queue one run. `claude_model` set means the tester's own Claude Code does the thinking
+        (the run's `model` label then says so, and that label is how the worker tells the engines apart)."""
+        label = self.model_label if claude_model is None else CLAUDE_PREFIX + check_model(claude_model)
+        run = self.store.create_run(conversation_id, mode, text, label,
                                     headed=self.headed_default if headed is None else headed,
                                     max_steps=self.max_steps if max_steps is None else max_steps,
                                     rerun_of=rerun_of)
@@ -123,7 +147,8 @@ class RunManager:
         return run
 
     def submit_cases(self, conversation_id: int, mode: str, text: str, headed: Optional[bool] = None,
-                     max_steps: Optional[int] = None, rerun_of: Optional[int] = None) -> list[tuple[dict, str]]:
+                     max_steps: Optional[int] = None, rerun_of: Optional[int] = None,
+                     claude_model: Optional[str] = None) -> list[tuple[dict, str]]:
         """Queue one run per test case in `text`, as (run, the text of that case).
 
         Several pasted cases in one run would share one step budget and one verdict, and the agent
@@ -131,14 +156,18 @@ class RunManager:
         before; explore mode never splits, because a focus text may legitimately be long.
         Text that is already one split case ("Case 2 of 5: ...") is not split again.
         More than MAX_CASES cases raises TooManyCases: nothing is queued, and the caller tells the tester.
+        A Claude Code run is never split: splitting is a call to OUR model, which this engine is used to avoid.
         """
         texts = None
-        if mode == "run" and not CASE_HEADER.match(text):
+        if claude_model is not None:
+            check_model(claude_model)   # before anything is queued
+        elif mode == "run" and not CASE_HEADER.match(text):
             try:
                 texts = split_cases(text, self.make_client())
             except LLMError:
                 texts = None  # no key, or the provider is down: the run itself reports that in the usual way
-        return [(self.submit(conversation_id, mode, t, headed=headed, max_steps=max_steps, rerun_of=rerun_of), t)
+        return [(self.submit(conversation_id, mode, t, headed=headed, max_steps=max_steps, rerun_of=rerun_of,
+                             claude_model=claude_model), t)
                 for t in texts or [text]]
 
     def cancel(self, run_id: int) -> bool:
@@ -159,6 +188,8 @@ class RunManager:
         run = self.store.get_run(run_id)
         if not run or run["status"] != "running" or run_id in self._paused:
             return False
+        if run["model"].startswith(CLAUDE_PREFIX):
+            return False   # Claude Code holds the loop in its own process: there is no step boundary to hold at
         with self._cond:
             self._paused.add(run_id)
         return True
@@ -276,6 +307,46 @@ class RunManager:
             self._publish(run_id, "message", msg)
         self._publish(run_id, "done", run)
 
+    def _execute_claude(self, run: dict, target: dict) -> None:
+        """Run through the tester's Claude Code. The MCP session it starts records the steps, bugs and the verdict
+        in the store itself; this method only starts and watches the process, copies what the session saved to the
+        live feed, and closes the run if the session never did (Claude Code died, was cancelled, or gave up)."""
+        run_id = run["id"]
+        self._publish(run_id, "status", {"status": "running"})
+        ok, why = self.claude_status()
+        if not ok:
+            self._finish(run_id, "error", f"**Could not start Claude Code:** {why}", error=why)
+            return
+        seen = {"step": 0, "bugs": set()}
+
+        def tail() -> None:   # the session saves steps and bugs to the store: send the new ones to the page
+            for step in self.store.list_steps(run_id):
+                if step["n"] > seen["step"]:
+                    seen["step"] = step["n"]
+                    self._publish(run_id, "step", public_step(step, self.media))
+            for bug in self.store.list_bugs(run_id=run_id):
+                if bug["id"] not in seen["bugs"]:
+                    seen["bugs"].add(bug["id"])
+                    self._publish(run_id, "bug", public_bug(bug, self.media))
+
+        outcome = self.claude.run(run_id, target["name"], run["mode"], run["model"][len(CLAUDE_PREFIX):],
+                                  on_tick=tail, should_stop=lambda: run_id in self._cancel)
+        tail()   # whatever the session saved after the last tick, before the run is closed
+        usage = (outcome.result or {}).get("usage") or {}
+        tokens = {"input_tokens": sum(int(usage.get(k) or 0) for k in
+                                      ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")),
+                  "output_tokens": int(usage.get("output_tokens") or 0)}
+        if self.store.get_run(run_id)["status"] != "running":   # the session closed the run itself
+            self._publish(run_id, "done", self.store.update_run(run_id, **tokens))
+            return
+        if outcome.stopped or run_id in self._cancel:
+            self._finish(run_id, "cancelled", "**Cancelled.** Claude Code was stopped.", **tokens)
+        elif outcome.timed_out:
+            self._finish(run_id, "error", f"**Stopped:** Claude Code ran for more than {self.claude.run_limit_s / 60:g} "
+                         "minutes without finishing.", error="timed out", **tokens)
+        else:
+            self._finish(run_id, "error", _claude_failure(outcome), error="Claude Code did not finish the test", **tokens)
+
     def _execute(self, run_id: int) -> None:
         with self._cond:  # see cancel(): the same lock decides who wins if both happen at once
             run = self.store.get_run(run_id)
@@ -284,6 +355,9 @@ class RunManager:
             self.store.update_run(run_id, status="running")
         conv = self.store.get_conversation(run["conversation_id"])
         target = self.store.get_target(conv["target_id"])
+        if run["model"].startswith(CLAUDE_PREFIX):
+            self._execute_claude(run, target)
+            return
 
         # Earlier runs of this chat give the agent context for a follow-up message.
         earlier = [r for r in self.store.list_runs(conv["id"]) if r["id"] != run_id and r["status"] == "done"]
