@@ -260,7 +260,13 @@ function Composer({ conversationId, apiKeySet, onSent }: { conversationId: numbe
 
   return (
     <form className="composer" onSubmit={(e) => { e.preventDefault(); send(); }}>
-      {!apiKeySet && <p className="warn">No API key found for the selected provider. Add it to .env and restart the server.</p>}
+      {!apiKeySet && (
+        <p className="warn">
+          No model key is set, so Explore and Test case runs cannot start from this box. Either add the key to .env
+          and restart the server, or connect Claude Code, Claude Desktop or Cursor to qa-agent and let them run the
+          test (see "Use it from Claude Code, Claude Desktop or Cursor" in the README). Their runs appear here afterwards.
+        </p>
+      )}
       {error && <p className="warn" role="alert">{error}</p>}
       <div className="composer-row">
         <div className="segmented" role="radiogroup" aria-label="Mode">

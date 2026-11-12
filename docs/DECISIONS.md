@@ -4,6 +4,28 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-12] A local MCP server, so Claude or Cursor can drive the browser with their own model
+
+**What we built:** `python -m qa_agent mcp` starts an MCP server over stdio. The connected AI program (Claude Code, Claude Desktop, Cursor) does the thinking and calls our browser tools; `qa_agent/session.py` keeps the guards and records the run, so it shows in the web UI. `qa_agent/mcp_server.py` is a thin protocol layer on top.
+
+**Why:** The brain was always the OpenRouter model, paid by whoever runs the project. Many testers already have a Claude or Cursor subscription. Exposing the hands (`Browser`) and the rules as MCP tools lets them use that model, and makes qa-agent a tool other agents can drive, not only a standalone program.
+
+**Alternatives considered:**
+- Expose only `run_test_case` / `explore` as tools (keep our own loop): easy and keeps all our prompt work, but it still calls our own OpenRouter key, so it does not use their model. Using theirs would need MCP *sampling*, which few clients support (VS Code Copilot yes; Claude Desktop and Cursor still tracking it).
+- A remote HTTPS server so ChatGPT can connect: ChatGPT only accepts remote servers with OAuth. That means hosting, and a browser logged in to staging reachable from outside, which clashes with the `local_only` guard. Left for later.
+- Write the MCP protocol by hand to stay on Python 3.9: more code to keep correct while the spec changes; rejected.
+- Move the whole project to Python 3.10+: raises the minimum version for every user; rejected.
+
+**Trade-offs / limitations:** The client owns the loop, so everything `run_case()` does for us (site scope, budget, repeat-page warning, card privacy, PASS checking) had to be repeated in `session.py`; the two now partly duplicate each other (shared helpers and constants keep them close, unifying them is later work). Result quality depends on the client's model. No live stream, Pause or Cancel for these runs. One session at a time. The `mcp` package needs Python 3.10+, so it is an optional extra (`requirements-mcp.txt`, a second venv) and the core stays on 3.9; it is pinned to the 1.x line this code was written for. Page text flows into the client's model, so a hostile page could try prompt injection, as it already could with our own loop.
+
+**Key terms:** *MCP (Model Context Protocol)*: a standard for an AI program to call tools in another program. *Stdio transport*: the client starts the server as a child process and talks over stdin/stdout, so no network port is opened. *Harness*: the code around a model that makes it an agent (loop, tools, context trimming, budget, checks). Here the client brings its harness and we guard the edges.
+
+**Files touched:** `qa_agent/session.py`, `qa_agent/mcp_server.py`, `qa_agent/cli.py`, `qa_agent/store.py` (`recent_runs`), `web/src/components/ChatView.tsx` (the no-key warning now points to Claude/Cursor), `requirements-mcp.txt`, `tests/test_session.py`, `tests/test_mcp_server.py`, `README.md`, `CLAUDE.md`, `.gitignore`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`
+
+**Interview line:** I turned my agent into an MCP server: the user's own Claude or Cursor supplies the model, and my server keeps the guardrails (site scope, budget, honest verdicts) that matter more when you no longer control the loop.
+
+---
+
 ## [2026-11-03] Stop the agent touring admin pages: resume note, repeated-page warning, scope rule
 
 **What we built:** Three small guards against a run going round in circles. (1) After a pause, the agent is now told that a person may have changed the page or the logged-in user, to continue from the page as it is, and not to look into who is logged in. (2) From the 3rd arrival at the same page (ignoring the part after `?`), the tool result says "you have now arrived at this page N times, try a different way or finish". (3) Both prompts say: the account you are in is the account the test means; do not open Users, Roles, Settings or billing to find out who you are, and if the test needs a different account, finish BLOCKED and say which.

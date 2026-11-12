@@ -82,3 +82,8 @@
 | **Precondition drift** | A record left by an earlier run (for example a customer created without a phone) differs from the test data, so a rerun reports a "difference" that is not a bug. The prompts tell the agent not to judge records it did not create. | `SYSTEM_PROMPT` and `EXPLORE_PROMPT` in `agent.py` |
 | **Arrival (repeated-page warning)** | An action after which the browser is on a different page than before. From the 3rd arrival at the same page (query string ignored), the agent is told it may be going in circles. | `run_case()` in `agent.py` |
 | **Left behind** | State a test changed and did not put back (a customer still archived, a record the agent created). It belongs in the run summary, not in the bug list. | `SYSTEM_PROMPT` in `agent.py` |
+| **MCP (Model Context Protocol)** | A standard way for an AI program (the client) to call tools offered by another program (the server). | `qa_agent/mcp_server.py` |
+| **Stdio transport** | The client starts the server as a child process and they exchange messages over standard input/output. No network port is opened. | `python -m qa_agent mcp` |
+| **Agentic harness** | The code around a model that turns it into an agent: the loop, the tools, context trimming, the action budget, loop warnings and result checks. | `run_case()` in `agent.py`; `QASession` in `session.py` |
+| **Sampling (MCP)** | A server asking the client's own model to write something. Few clients support it, so we do not rely on it. | Not used; see the decision of 2026-11-12 |
+| **Optional dependency (extra)** | A package only some users need, kept in its own requirements file so the rest of the project does not require it. | `requirements-mcp.txt` (needs Python 3.10+) |

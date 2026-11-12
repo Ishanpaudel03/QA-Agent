@@ -9,6 +9,8 @@ A manual QA AI agent: an LLM (Gemini or OpenRouter) drives Playwright from markd
 - `qa_agent/report.py`: report rendering only, no logic.
 - `qa_agent/store.py`: SQLite history for the web UI (targets, conversations, messages, runs, steps, bugs). Parameterized queries only; schema changes are appended to `MIGRATIONS`.
 - `qa_agent/jobs.py`: `RunManager` runs `run_case()` on one worker thread and publishes step/bug/message/done events.
+- `qa_agent/session.py`: one QA session driven by ANOTHER program's model (the MCP path): site scope, action budget, repeat-page warning, hidden card fields, honest verdicts, recording into the store. Pure Python, no `mcp` import. Browser calls run on its own thread.
+- `qa_agent/mcp_server.py`: the MCP protocol layer (stdio) over `session.py`. Optional: needs the `mcp` package (Python 3.10+, `requirements-mcp.txt`). Never print to stdout there: stdout is the protocol.
 - `qa_agent/server.py`: FastAPI routes only (`python -m qa_agent serve`). Listens on 127.0.0.1; the `local_only` middleware must stay.
 - `qa_agent/media.py`: screenshot storage behind references like `local:12/step_04.jpg`; the DB never stores paths or URLs.
 - `CaseResult` and `Step` dataclasses are the contract between agent and report; `report.json` is `asdict(CaseResult)`.
