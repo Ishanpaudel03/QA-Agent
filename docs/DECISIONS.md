@@ -4,6 +4,26 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-04] Edit the text of a run before running it again
+
+**What we built:** The "Run again" panel now shows the run's text in an editable box. Pressing Start runs the edited text as a new run linked to the original (`rerun_of`); the original keeps its own text, and the chat line says "(text edited)". "Undo my changes" restores the stored text. The server takes an optional `text` in `POST /api/runs/{id}/rerun` (same 12-case limit, same splitting, at most 20000 characters; empty or unchanged means the stored text).
+
+**Why:** After a run went wrong because the case lacked a detail (where the payment is made, which card to use), the only way to fix it was to paste the whole case again. Editing in place keeps the link between the runs and avoids copy mistakes.
+
+**Alternatives considered:**
+- A separate "Edit and run" button with a full-size editor: more room for long cases but one more control to learn; the existing panel already has mode, browser and steps.
+- Overwrite the original run's text: loses what the first run actually tested.
+
+**Trade-offs / limitations:** The box shows the stored text including the `Case N of M:` header and the shared intro that the splitter added; keep the header line so the text is not split again. Long cases are edited in a small box (it can be resized).
+
+**Key terms:** *Re-run link (`rerun_of`)*: the new run points to the run it repeats.
+
+**Files touched:** `qa_agent/server.py`, `web/src/api.ts`, `web/src/components/RunCard.tsx`, `web/src/styles.css`, `tests/test_server.py`, `docs/DECISIONS.md`
+
+**Interview line:** Re-running a test with a small fix no longer means pasting it again: the run's text is editable in place, and the new run stays linked to the one it came from.
+
+---
+
 ## [2026-11-04] A note when pressing Play, so the agent knows what you did while it was paused
 
 **What we built:** While a run is paused, a note box appears under the run. Whatever you type is sent with Play (at most 2000 characters), added to the message the agent gets when it resumes ("The tester says: ... Follow this first."), and recorded in the chat ("▶ Resumed run #N with your note: ..."). Play with no note works as before.

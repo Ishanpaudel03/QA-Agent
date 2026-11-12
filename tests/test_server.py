@@ -562,6 +562,35 @@ class ApiTest(Base):
         self.assertEqual(self.store.get_run(new["id"])["status"], "done")  # and it really ran
         self.assertEqual(len(fake_run_case.briefs), 2)
 
+    def test_run_again_with_an_edited_text_runs_the_edit_and_keeps_the_link(self):
+        original = self.send_explore("Pay the invoice by card")
+        r = self.api.post(f"/api/runs/{original['id']}/rerun",
+                          json={"mode": "run", "text": "Pay the invoice by card on the quote's share page"})
+        self.assertEqual(r.status_code, 201)
+        body = r.json()
+        new = body["run"]
+        self.assertEqual((new["goal"], new["rerun_of"]), ("Pay the invoice by card on the quote's share page", original["id"]))
+        self.assertEqual(self.store.get_run(original["id"])["goal"], "Pay the invoice by card")  # the first run keeps its text
+        self.assertTrue(body["message"]["content"].startswith(f"↻ Run #{original['id']} again as a test case (text edited)"))
+        self.assertIn("share page", body["message"]["content"])
+        self.runs.wait_idle()
+        self.assertIn("share page", fake_run_case.briefs[-1])
+
+    def test_run_again_with_the_same_or_an_empty_text_uses_the_original(self):
+        original = self.send_explore("Pay the invoice by card")
+        for text in ("Pay the invoice by card", "   ", None):
+            with self.subTest(text=text):
+                body = self.api.post(f"/api/runs/{original['id']}/rerun",
+                                     json={"mode": "run", **({} if text is None else {"text": text})}).json()
+                self.assertEqual(body["run"]["goal"], "Pay the invoice by card")
+                self.assertNotIn("edited", body["message"]["content"])
+                self.runs.wait_idle()
+
+    def test_run_again_with_a_text_that_is_too_long_is_refused(self):
+        original = self.send_explore()
+        r = self.api.post(f"/api/runs/{original['id']}/rerun", json={"mode": "run", "text": "x" * 20001})
+        self.assertEqual(r.status_code, 422)
+
     def test_run_again_can_change_the_budget_and_the_browser(self):
         original = self.send_explore(max_steps=25, show_browser=True)
         new = self.api.post(f"/api/runs/{original['id']}/rerun",
