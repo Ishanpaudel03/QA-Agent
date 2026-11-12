@@ -87,3 +87,7 @@
 | **Agentic harness** | The code around a model that turns it into an agent: the loop, the tools, context trimming, the action budget, loop warnings and result checks. | `run_case()` in `agent.py`; `QASession` in `session.py` |
 | **Sampling (MCP)** | A server asking the client's own model to write something. Few clients support it, so we do not rely on it. | Not used; see the decision of 2026-11-12 |
 | **Optional dependency (extra)** | A package only some users need, kept in its own requirements file so the rest of the project does not require it. | `requirements-mcp.txt` (needs Python 3.10+) |
+| **Engine** | Who does the thinking in a run: our own model (the server's key) or the tester's Claude Code. Chosen per message; recorded in the run's `model` label. | `ClaudeRunner` in `claude_runner.py`, the chat box |
+| **Headless (`claude -p`)** | Running Claude Code without its interactive screen, so another program can start it, give it a task and read the result. | `claude_runner.py` |
+| **Process group** | A process and all the processes it started. Stopping the group on Cancel makes sure no browser or MCP server is left running. | `_kill()` in `claude_runner.py` |
+| **Adopted run** | A run the web server created before the MCP session starts. The session records into it and takes its goal, mode and budget from the database instead of from the model. | `QASession(adopt_run=...)`, `QAService.adopt_run_id` |

@@ -86,6 +86,7 @@ Each module has one job, so any layer can be swapped without touching the others
 | `qa_agent/server.py` | FastAPI routes; the localhost-only security guard; serves the built UI. |
 | `qa_agent/session.py` | One QA session driven by another program's model: site scope, action budget, repeat-page warning, hidden card fields, honest verdicts, recording into the store. |
 | `qa_agent/mcp_server.py` | The MCP server (stdio) that exposes the browser tools and `session.py` to Claude Code, Claude Desktop and Cursor. Optional: needs Python 3.10+. |
+| `qa_agent/claude_runner.py` | Starts the tester's own Claude Code headless (`claude -p`) against our MCP server, so the web UI can use a Claude login instead of a model key. No built-in tools, only our server, a spend cap. |
 | `qa_agent/media.py` | Screenshot storage behind references, so cloud storage can be dropped in later. |
 | `qa_agent/report.py` | Renders `report.md`, `report.json`, `bugs.md`, `bugs.csv`. |
 | `web/src/` | The React UI: a typed API client, five components, one stylesheet. |
@@ -163,6 +164,15 @@ claude mcp add qa-agent -e PYTHONPATH=/abs/path/to/qa-agent -- /abs/path/to/qa-a
 ```
 
 Then ask it, for example: *"Use qa-agent to run this test case on the Staging site: ..."*. It lists the sites you added in the web UI, starts a session with `qa_start`, and finishes with `qa_finish`.
+
+### Or start it from the web UI (Claude Code engine)
+
+If Claude Code is installed and logged in on this computer, the chat box gets a choice of **who does the thinking**: *Our model* (the key in `.env`) or *Claude Code* with a model picker (Sonnet, Opus, Haiku). Pick Claude Code, send, and the server starts `claude -p` for you with qa-agent attached. Steps stream in live as usual, **Cancel** works, and **no OpenRouter key is needed**. You can keep both set up and choose per message.
+
+- **Login:** Claude Code uses the login you already have (for example your company's). qa-agent never sees a token. Anthropic does not allow third-party apps to use a Claude.ai plan login, which is why the UI starts Claude Code itself instead of calling the API with your login.
+- **What it needs:** the `claude` command on your PATH, and the MCP environment above (`.venv-mcp`, found next to the repo; set `QA_AGENT_MCP_PYTHON` to use another). If either is missing, the choice is greyed out with the reason.
+- **Safety:** the headless Claude Code runs with all built-in tools off (no shell, no file edits), loads only qa-agent (not your other connectors), runs in a scratch folder, has a spend cap (`QA_AGENT_CLAUDE_BUDGET_USD`, default $1 per run) and a 30-minute limit, and does not get our model keys. The test case, mode and step budget come from the saved run, not from the model.
+- **Limits:** local only. No Pause or Play for these runs (Claude Code holds the loop). A pasted list of cases is not split: send one case per message. Usage counts against your Claude plan's limits.
 
 **What the server enforces itself** (a borrowed model can't be trusted to follow a prompt): it keeps the browser on the chosen site, counts actions and refuses more after the budget, warns when the model goes round in circles, never stores text typed into card fields, never shows the saved login, and turns a PASS into FAIL or BLOCKED when the model's own checks failed or were skipped.
 

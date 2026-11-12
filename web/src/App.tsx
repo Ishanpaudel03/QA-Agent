@@ -96,7 +96,7 @@ export function App() {
             key={detail.conversation.id}
             detail={detail}
             targets={targets}
-            apiKeySet={status?.api_key_set ?? true}
+            engines={status?.engines ?? null}
             bugCount={bugs.filter((b) => b.source === "agent").length}
             onReload={reloadChat}
             onActivity={() => loadBugs(detail.conversation.id)}

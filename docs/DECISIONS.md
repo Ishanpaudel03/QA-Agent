@@ -4,6 +4,28 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-12] Start Claude Code from the web UI, so a tester can run with their own Claude login instead of a model key
+
+**What we built:** An *engine* choice per message in the chat box: our model (the server's key, as before) or the tester's own Claude Code with a model picker. For Claude Code the server creates the run, starts `claude -p ... --mcp-config <qa-agent> --strict-mcp-config --tools ""` as a child process, and Claude Code starts our MCP server, which records into that same run (`QA_AGENT_RUN_ID`). The run manager copies new steps and bugs to the live feed, so the existing UI streaming works unchanged. New: `qa_agent/claude_runner.py`; changes in `jobs.py`, `session.py`, `mcp_server.py`, `server.py`, and the chat box.
+
+**Why:** The OpenRouter key costs money, and a tester often has a Claude login through their company or plan. A real unattended run (spike, 2026-11-12) showed `claude -p` works headless, that `--tools ""` really leaves only our browser tools (a request to run `echo` was answered with "I have no tool that can"), and what its output looks like.
+
+**Alternatives considered:**
+- "Log in with Claude" inside our app and call the API with that login: Anthropic does not allow third-party apps, including Agent SDK apps, to use a Claude.ai plan login. Claude Code itself may, so we start Claude Code instead of borrowing its token.
+- Our own loop calling the Anthropic API with a pasted API key: the full harness (Pause, Play with a note) would work, but it needs a new provider adapter (Anthropic's OpenAI-compatible endpoint is documented as not for production), and the tester pays per token. A good later step for a product.
+- A new `engine` column on `runs`: not needed. The existing `model` label (`claude-code:sonnet`) says which engine ran it, so there is no migration.
+- Split pasted lists of cases for Claude Code too: splitting is a call to our model, which this engine exists to avoid. One case per message for now.
+
+**Trade-offs / limitations:** Local only: it needs Claude Code installed and logged in on that machine. No Pause or Play (Claude Code holds the loop). The model is only as careful as the model; the session still enforces site scope, budget and honest verdicts. Usage counts against the tester's plan; the budget flag is a ceiling, and the real cost on a subscription is its limits. The run is marked done by the session while Claude Code may still be writing its last answer, so the token counts arrive a moment after the status. The headless Claude Code reads untrusted web pages, so the safety flags matter: no built-in tools, only our MCP server, no permission prompts to approve, our model keys removed from its environment, a scratch working folder, a model name checked against a strict pattern and passed as one argument.
+
+**Key terms:** *Headless*: Claude Code run without its interactive screen (`-p`), for another program to drive. *Stream-json*: its output as one JSON event per line. *Process group*: the process plus everything it started; Cancel stops the whole group so no Chrome is left behind.
+
+**Files touched:** `qa_agent/claude_runner.py`, `qa_agent/jobs.py`, `qa_agent/session.py`, `qa_agent/mcp_server.py`, `qa_agent/server.py`, `web/src/api.ts`, `web/src/App.tsx`, `web/src/components/ChatView.tsx`, `web/src/components/RunCard.tsx`, `tests/test_claude_runner.py`, `tests/test_claude_engine.py`, `tests/test_session.py`, `tests/test_mcp_server.py`, `README.md`, `CLAUDE.md`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`
+
+**Interview line:** Anthropic does not let third-party apps use a user's Claude login, so instead of borrowing it my UI starts the user's own Claude Code as a locked-down child process (no shell, only my tools, a spend cap) and watches the run through the database it writes to.
+
+---
+
 ## [2026-11-12] A local MCP server, so Claude or Cursor can drive the browser with their own model
 
 **What we built:** `python -m qa_agent mcp` starts an MCP server over stdio. The connected AI program (Claude Code, Claude Desktop, Cursor) does the thinking and calls our browser tools; `qa_agent/session.py` keeps the guards and records the run, so it shows in the web UI. `qa_agent/mcp_server.py` is a thin protocol layer on top.

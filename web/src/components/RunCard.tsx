@@ -149,6 +149,7 @@ export function RunCard({ run, environment, onOpenImage, onActivity, onFinished 
             )}
             {finishedRun && finishedRun.input_tokens > 0 &&
               ` · ${(finishedRun.input_tokens + finishedRun.output_tokens).toLocaleString()} tokens`}
+            {run.model.startsWith("claude-code:") && ` · Claude Code (${run.model.slice("claude-code:".length)})`}
             {run.rerun_of != null && ` · ↻ re-run of #${run.rerun_of}`}
           </span>
         </button>
@@ -162,7 +163,7 @@ export function RunCard({ run, environment, onOpenImage, onActivity, onFinished 
         )}
         {live && (
           <div className="run-controls">
-            {status === "running" && (
+            {status === "running" && !run.model.startsWith("claude-code:") && (
               <button className="btn small ghost" onClick={pause} disabled={pausing || cancelling}
                 title="Hold the run after its current step. No model calls are made while it is paused.">
                 {pausing ? "Pausing after this step…" : "⏸ Pause"}

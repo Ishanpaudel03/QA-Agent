@@ -10,9 +10,18 @@ export type Verdict = "PASS" | "FAIL" | "BLOCKED";
 
 export const SEVERITIES: Severity[] = ["critical", "major", "minor", "unrated"];
 
+export type Engine = "openrouter" | "claude_code"; // who does the thinking: the server's own model, or your Claude Code
+
+export interface EngineStatus {
+  available: boolean;
+  reason: string; // why not, when it is not available
+  models?: string[]; // Claude Code only: the models you can pick
+}
+
 export interface Status {
   model: string;
   api_key_set: boolean;
+  engines: { openrouter: EngineStatus; claude_code: EngineStatus };
   active_run: number | null;
   queued: number;
 }
@@ -158,9 +167,11 @@ export const api = {
   setConversationTarget: (id: number, target_id: number) =>
     request<Conversation>("PATCH", `/api/conversations/${id}`, { target_id }),
   deleteConversation: (id: number) => request<void>("DELETE", `/api/conversations/${id}`),
-  send: (id: number, text: string, mode: RunMode, show_browser: boolean, max_steps?: number) =>
+  send: (id: number, text: string, mode: RunMode, show_browser: boolean, max_steps?: number,
+         engine?: Engine, claude_model?: string) =>
     request<{ message: Message; run: Run }>("POST", `/api/conversations/${id}/messages`,
-      { text, mode, show_browser, ...(max_steps != null ? { max_steps } : {}) }),
+      { text, mode, show_browser, ...(max_steps != null ? { max_steps } : {}),
+        ...(engine ? { engine, ...(engine === "claude_code" && claude_model ? { claude_model } : {}) } : {}) }),
   bugs: (id: number) => request<Bug[]>("GET", `/api/conversations/${id}/bugs`),
   clearBugs: (id: number) => request<void>("DELETE", `/api/conversations/${id}/bugs`),
   bugsCsvUrl: (id: number) => `/api/conversations/${id}/bugs.csv`,
