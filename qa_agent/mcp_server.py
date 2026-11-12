@@ -173,7 +173,7 @@ class QAService:
             return _text(self._open_session().finish(args))
         if name == "qa_list_sites":
             return _text([{"id": t["id"], "name": t["name"], "base_url": t["base_url"],
-                           "logged_in": bool(t.get("session_path") and Path(t["session_path"]).is_file())}
+                           "logged_in": self.store.login_file(t) is not None}
                           for t in self.store.list_targets()])
         if name == "qa_list_runs":
             return _text([{k: r[k] for k in ("id", "mode", "status", "verdict", "summary", "model", "created_at")}

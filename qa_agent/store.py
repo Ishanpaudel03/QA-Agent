@@ -202,6 +202,23 @@ class Store:
     def list_targets(self) -> list[dict]:
         return self._all("SELECT * FROM targets ORDER BY name COLLATE NOCASE")
 
+    def login_file(self, target: dict) -> Path | None:
+        """The target's saved login (cookies and storage from "Log in now"), if the file exists.
+
+        Older targets stored it as a RELATIVE path ("data/sessions/target-1.json"), which only means something from
+        the folder the server was started in. The MCP server that Claude Code starts runs somewhere else
+        (data/claude-cwd), so it looked in the wrong place and opened the browser logged out (run 116).
+        Login files always live in <data folder>/sessions, so that folder is tried as well.
+        """
+        stored = target.get("session_path")
+        if not stored:
+            return None
+        stored = Path(stored)
+        for candidate in (stored, self.path.parent / "sessions" / stored.name):
+            if candidate.is_file():
+                return candidate
+        return None
+
     def update_target(self, target_id: int, **fields) -> dict | None:
         if fields:
             with self._conn() as db:

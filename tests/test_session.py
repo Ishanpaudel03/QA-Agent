@@ -125,6 +125,21 @@ class StartTest(SessionBase):
         self.assertEqual(FakeBrowser.instances[0].session_file, login)
         self.assertNotIn(str(login), text)
 
+    def test_a_relative_login_path_still_reaches_the_browser_when_started_from_another_folder(self):
+        """Run 116: Claude Code starts the MCP server in data/claude-cwd, where the stored relative path is wrong."""
+        import os
+        data = Path(self.tmp.name)
+        (data / "sessions").mkdir()
+        (data / "sessions" / "target-1.json").write_text("{}")
+        elsewhere = data / "claude-cwd"
+        elsewhere.mkdir()
+        here = os.getcwd()
+        os.chdir(elsewhere)
+        self.addCleanup(os.chdir, here)
+        self.target = self.store.update_target(self.target["id"], session_path="data/sessions/target-1.json")
+        self.session().start()
+        self.assertEqual(FakeBrowser.instances[0].session_file, data / "sessions" / "target-1.json")
+
     def test_bad_requests_are_refused_before_anything_is_created(self):
         for kw in ({"goal": "  "}, {"mode": "dance"}):
             with self.subTest(**kw), self.assertRaises(SessionError):

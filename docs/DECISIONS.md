@@ -4,6 +4,27 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-12] Fix: a Claude Code run opened the browser logged out because the saved login path was relative
+
+**What we built:** `Store.login_file(target)` finds a site's saved login (the "Log in now" file) even when the stored path is relative to a folder other than the current one, by also trying `<data folder>/sessions/<file name>`. The session, the run manager and the MCP site list all use it. New logins are now stored as absolute paths (`serve` makes the sessions folder absolute).
+
+**Why:** Run 116 (a rerun of 115 with Claude Code Haiku) opened a visible browser at the login page and ended BLOCKED with 0 steps ("needs a logged-in reseller session") although the login had been saved. The target stored `data/sessions/target-1.json`, relative to where the web server was started. The MCP server started by Claude Code runs in `data/claude-cwd`, where that path does not exist, so no login was loaded. It is the same kind of bug as run 115's config path, and it was invisible on the demo shop because that site needs no login.
+
+**Alternatives considered:**
+- Migrate every stored path to absolute in the database: rewrites user data for a problem the resolver already covers; the resolver also protects databases copied to another machine.
+- Start Claude Code in the server's folder so relative paths keep working: it would load project files and `CLAUDE.md`, which the scratch folder exists to prevent.
+- Only fix the MCP side: the run manager had the same assumption, so one shared method is simpler and cannot drift.
+
+**Trade-offs / limitations:** The fallback assumes login files live in `<data>/sessions`, which is true for every login the app has saved. A login file moved elsewhere by hand and stored with a relative path would not be found from another folder.
+
+**Key terms:** *Working directory*: the folder a relative path is resolved from; a child process may start with a different one.
+
+**Files touched:** `qa_agent/store.py`, `qa_agent/session.py`, `qa_agent/jobs.py`, `qa_agent/mcp_server.py`, `qa_agent/server.py`, `tests/test_store.py`, `tests/test_session.py`, `docs/DECISIONS.md`
+
+**Interview line:** A relative path saved by one process meant nothing to a child started in another folder, and the demo site hid it because it needs no login; I centralised path resolution in the store and tested it from a different working directory.
+
+---
+
 ## [2026-11-12] Fix: a Claude Code run failed with "MCP config file not found" when the server used a relative data folder
 
 **What we built:** `ClaudeRunner` now makes its data folder absolute when it is created. Run 115 (the first Claude Code run from the UI on a real site) failed at once with `.../data/claude-cwd/data/claude-cwd/run-115-mcp.json` not found.

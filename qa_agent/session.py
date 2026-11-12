@@ -165,8 +165,7 @@ class QASession:
                 self.store.update_run(self.run["id"], status="running")
                 self.store.add_message(self.conversation["id"], "user", self.goal, run_id=self.run["id"])
             self.art = self.media.run_dir(self.run["id"])
-            login = self.target.get("session_path")
-            login = Path(login) if login and Path(login).is_file() else None   # the file is used, never shown
+            login = self.store.login_file(self.target)   # the file is used, never shown
             try:
                 self._thread = _BrowserThread(self._factory, self.art, not self.headed, login)
                 first = self._thread.call(lambda b: b.execute("navigate", {"url": url}))

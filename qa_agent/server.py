@@ -402,7 +402,8 @@ def serve(data_dir: Path, provider: str, model: Optional[str], max_steps: int, h
     label = f"{provider}:{model or PROVIDERS[provider].default_model}"
     runs = RunManager(store, media, lambda: LLMClient.from_env(provider, model), label,
                       max_steps=max_steps, headed_default=headed, claude_runner=ClaudeRunner(data_dir))
-    app = create_app(store, media, runs, sessions_dir=data_dir / "sessions", login_fn=record_session,
+    # Absolute, so a login saved now means the same thing to a program started from another folder.
+    app = create_app(store, media, runs, sessions_dir=data_dir.resolve() / "sessions", login_fn=record_session,
                      key_env=PROVIDERS[provider].key_env,
                      web_dist=Path(__file__).resolve().parent.parent / "web" / "dist")
     print(f"qa-agent UI on http://localhost:{port}  ·  model {label}  ·  API docs http://localhost:{port}/docs")

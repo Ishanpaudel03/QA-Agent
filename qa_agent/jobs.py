@@ -372,8 +372,7 @@ class RunManager:
         url = start_url(run["goal"], run["mode"], target["base_url"])
         case = TestCase(path=Path(f"run-{run_id}"), title=run["goal"].strip().splitlines()[0][:80],
                         url=url, body=build_brief(run["goal"], target, earlier, earlier_bugs))
-        session = target.get("session_path")
-        session = Path(session) if session and Path(session).is_file() else None
+        session = self.store.login_file(target)
         art = self.media.run_dir(run_id)
 
         def on_step(step):

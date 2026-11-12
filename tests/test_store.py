@@ -1,3 +1,4 @@
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -198,6 +199,44 @@ class StoreTest(unittest.TestCase):
             db.execute("DELETE FROM conversations WHERE id = ?", (self.chat["id"],))
         self.assertIsNone(self.store.get_run(run["id"]))
         self.assertEqual(self.store.list_bugs(), [])
+
+
+
+class LoginFileTest(unittest.TestCase):
+    """Run 116: the target's saved login was stored as "data/sessions/target-1.json", relative to the server's folder."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name).resolve()
+        self.data = self.root / "data"
+        (self.data / "sessions").mkdir(parents=True)
+        (self.data / "sessions" / "target-1.json").write_text("{}")
+        self.store = Store(self.data / "qa.db")
+        self.addCleanup(self.tmp.cleanup)
+
+    def target(self, session_path):
+        return {"id": 1, "session_path": session_path}
+
+    def test_a_target_without_a_saved_login_has_none(self):
+        self.assertIsNone(self.store.login_file(self.target(None)))
+        self.assertIsNone(self.store.login_file(self.target("")))
+
+    def test_an_absolute_path_is_used_as_it_is(self):
+        path = self.data / "sessions" / "target-1.json"
+        self.assertEqual(self.store.login_file(self.target(str(path))), path)
+
+    def test_a_relative_path_is_found_even_from_another_working_folder(self):
+        elsewhere = self.data / "claude-cwd"   # where the MCP server started by Claude Code runs
+        elsewhere.mkdir()
+        here = os.getcwd()
+        os.chdir(elsewhere)
+        self.addCleanup(os.chdir, here)
+        self.assertFalse(Path("data/sessions/target-1.json").is_file(), "the stored path means nothing from here")
+        found = self.store.login_file(self.target("data/sessions/target-1.json"))
+        self.assertEqual(found, self.data / "sessions" / "target-1.json")
+
+    def test_a_missing_file_is_none_not_a_path_to_nowhere(self):
+        self.assertIsNone(self.store.login_file(self.target("data/sessions/target-9.json")))
 
 
 if __name__ == "__main__":
