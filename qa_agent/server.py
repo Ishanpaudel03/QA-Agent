@@ -91,6 +91,10 @@ class RerunIn(BaseModel):
     max_steps: Optional[int] = Field(default=None, ge=1, le=200)   # None: as the original run
 
 
+class PlayIn(BaseModel):
+    note: str = Field("", max_length=2000)   # what you did while paused and what the agent should do next
+
+
 class LoginIn(BaseModel):
     login_url: Optional[str] = Field(None, max_length=2000)
 
@@ -309,9 +313,9 @@ def create_app(store: Store, media: LocalMedia, runs: RunManager, sessions_dir: 
         return {"pausing": True, "note": "Holds after the current step."}
 
     @app.post("/api/runs/{run_id}/play")
-    def play_run(run_id: int):
+    def play_run(run_id: int, body: Optional[PlayIn] = None):
         _get("Run", store.get_run(run_id))
-        if not runs.play(run_id):
+        if not runs.play(run_id, body.note if body else ""):
             raise HTTPException(409, "This run is not paused")
         return {"playing": True}
 

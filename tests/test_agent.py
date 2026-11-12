@@ -247,6 +247,34 @@ class AgentLoopTest(unittest.TestCase):
         self.assertIn("logged in as a different user", note)
         self.assertIn("Do not look into who is logged in", note)
 
+    def test_a_note_typed_when_pressing_play_reaches_the_agent_with_the_page(self):
+        # Run 106: the tester opened the quote's share page while paused; the agent had no idea why and walked away.
+        seconds = iter([0.0, 0.01, 0.0])
+
+        def hold():
+            s = next(seconds)
+            time.sleep(s)
+            return s
+
+        _, client = self.run_fake([lambda m: call("click", {"element_id": 1}), lambda m: call("click", {"element_id": 1}),
+                                   lambda m: call("finish", FINISH_PASS)], hold=hold,
+                                  take_note=lambda: "I opened the quote's share page. Pay with the Finix test card.")
+        note = client.seen[1][-1]["content"][0]["text"]
+        self.assertIn("The tester says: I opened the quote's share page. Pay with the Finix test card.", note)
+        self.assertIn("Follow this first.", note)
+
+    def test_a_resume_without_a_note_adds_nothing(self):
+        seconds = iter([0.0, 0.01, 0.0])
+
+        def hold():
+            s = next(seconds)
+            time.sleep(s)
+            return s
+
+        _, client = self.run_fake([lambda m: call("click", {"element_id": 1}), lambda m: call("click", {"element_id": 1}),
+                                   lambda m: call("finish", FINISH_PASS)], hold=hold, take_note=lambda: "")
+        self.assertNotIn("The tester says", client.seen[1][-1]["content"][0]["text"])
+
     def test_arriving_at_the_same_page_again_and_again_is_pointed_out(self):
         class Wandering(FakeBrowser):
             pages = ["/users", "/roles", "/users", "/roles", "/users", "/roles", "/users"]  # [0] is the first page

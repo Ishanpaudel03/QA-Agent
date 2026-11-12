@@ -276,6 +276,7 @@ def stepping_run_case(case, art, client, on_step=None, should_stop=None, hold=No
     done = stepping_run_case.done
     for n in range(1, 4):
         stepping_run_case.held.append(hold())
+        stepping_run_case.notes.append(kw["take_note"]())  # what the tester typed when pressing Play, once
         if should_stop():
             return CaseResult(case=case, model="fake", summary=f"Cancelled by the user after {len(done)} step(s).",
                               steps=[Step(1, "click", {}, "", None)])
@@ -288,7 +289,7 @@ def stepping_run_case(case, art, client, on_step=None, should_stop=None, hold=No
 
 
 def reset_stepping():
-    stepping_run_case.done, stepping_run_case.held = [], []
+    stepping_run_case.done, stepping_run_case.held, stepping_run_case.notes = [], [], []
     stepping_run_case.first_step, stepping_run_case.go_on = threading.Event(), threading.Event()
 
 
@@ -330,6 +331,22 @@ class PauseTest(Base):
         self.assertEqual(self.store.get_run(run["id"])["status"], "done")
         self.assertEqual(self.statuses(run["id"]), ["running", "paused", "running"])
         self.assertGreater(max(stepping_run_case.held), 0.1, "the agent is told how long it was held")
+
+    def test_a_note_given_with_play_reaches_the_agent_once_and_is_kept_in_the_chat(self):
+        run = self.start_and_pause()
+        self.assertTrue(self.runs.play(run["id"], "  I opened the quote's share page.  "))
+        self.runs.wait_idle()
+        self.assertEqual([n for n in stepping_run_case.notes if n], ["I opened the quote's share page."])  # read once, trimmed
+        chat = self.store.list_messages(self.chat["id"])
+        self.assertIn(f"▶ Resumed run #{run['id']} with your note: I opened the quote's share page.",
+                      [m["content"] for m in chat if m["role"] == "agent"])
+
+    def test_play_without_a_note_leaves_no_message(self):
+        run = self.start_and_pause()
+        self.assertTrue(self.runs.play(run["id"]))
+        self.runs.wait_idle()
+        self.assertEqual([n for n in stepping_run_case.notes if n], [])
+        self.assertFalse(any("Resumed" in m["content"] for m in self.store.list_messages(self.chat["id"])))
 
     def test_cancel_works_on_a_paused_run(self):
         run = self.start_and_pause()
@@ -721,6 +738,23 @@ class ApiTest(Base):
         self.runs.wait_idle()
         self.assertIs(self.api.get(f"/api/runs/{run['id']}").json()["run"]["paused"], False)
         self.assertEqual(self.api.post(f"/api/runs/{run['id']}/pause").status_code, 409, "finished runs can't pause")
+
+    def test_play_route_accepts_an_optional_note(self):
+        reset_stepping()
+        self.runs.run_case_fn = stepping_run_case
+        run = self.runs.submit(self.chat["id"], "explore", "look around")
+        self.assertTrue(stepping_run_case.first_step.wait(5))
+        self.assertEqual(self.api.post(f"/api/runs/{run['id']}/pause").status_code, 200)
+        stepping_run_case.go_on.set()
+        self.assertTrue(wait_for(lambda: self.runs.is_paused(run["id"]) and "paused" in
+                                 [e["data"]["status"] for e in self.runs._events[run["id"]] if e["type"] == "status"]))
+        too_long = self.api.post(f"/api/runs/{run['id']}/play", json={"note": "x" * 2001})
+        self.assertEqual(too_long.status_code, 422)  # nothing happened: still paused
+        self.assertTrue(self.runs.is_paused(run["id"]))
+        ok = self.api.post(f"/api/runs/{run['id']}/play", json={"note": "paid on the share page"})
+        self.assertEqual(ok.status_code, 200)
+        self.runs.wait_idle()
+        self.assertEqual([n for n in stepping_run_case.notes if n], ["paid on the share page"])
 
     def test_csv_cells_cannot_become_formulas(self):
         self.assertEqual(_csv_safe("=HYPERLINK(\"http://x\")"), "'=HYPERLINK(\"http://x\")")

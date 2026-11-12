@@ -324,6 +324,7 @@ def run_case(
     on_bug: Callable[[dict], None] | None = None,
     should_stop: Callable[[], bool] | None = None,      # the UI's Cancel button; checked between steps
     hold: Callable[[], float] | None = None,            # the UI's Pause button: blocks while paused, returns seconds held
+    take_note: Callable[[], str] | None = None,         # what the tester typed when pressing Play (read once)
 ) -> CaseResult:
     """Run one scripted test case, or (explore=True) explore case.url freely and report bugs.
 
@@ -366,6 +367,7 @@ def run_case(
                 # Pause sits before the cancel check, so Cancel still works on a paused run.
                 held = hold() if hold else 0.0
                 paused_s += held
+                note = (take_note() if take_note else "") if held else ""
                 if should_stop and should_stop():
                     result.summary = f"Cancelled by the user after {len(result.steps)} step(s)."
                     break
@@ -374,7 +376,8 @@ def run_case(
                     # so the last observation the model saw can be stale. Show it the page as it is now.
                     # Two text parts, like the first message, so _compact trims the old page later.
                     messages.append({"role": "user", "content": [
-                        {"type": "text", "text": RESUME_NOTE},
+                        {"type": "text", "text": RESUME_NOTE + (f"\n\nThe tester says: {note}\nFollow this first."
+                                                                if note else "")},
                         {"type": "text", "text": f"Current page:\n{browser.observe()}"},
                     ]})
                 _compact(messages)

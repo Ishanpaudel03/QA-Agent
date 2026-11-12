@@ -4,6 +4,26 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-04] A note when pressing Play, so the agent knows what you did while it was paused
+
+**What we built:** While a run is paused, a note box appears under the run. Whatever you type is sent with Play (at most 2000 characters), added to the message the agent gets when it resumes ("The tester says: ... Follow this first."), and recorded in the chat ("▶ Resumed run #N with your note: ..."). Play with no note works as before.
+
+**Why:** In run 106 the tester paused, opened the quote's share page and resumed. The agent saw the new page but had no idea why it was there, hit a disabled payment tile and walked back to the reseller portal. A resume message that only says "the page may have changed" leaves the agent to guess.
+
+**Alternatives considered:**
+- A tool the agent calls to pause itself and ask for help: also useful, but a bigger change with more prompt rules; deferred.
+- Put the instruction in the test case: right for known needs, but the tester often learns what is missing only while watching.
+
+**Trade-offs / limitations:** The note is read once, so it only affects the next model call's context window until older messages are trimmed. The agent can still ignore it. Only a visible (headed) run has a window to do things in, but the note works for any paused run.
+
+**Key terms:** *Resume note*: the message the agent gets when a paused run continues, now with the tester's own words.
+
+**Files touched:** `qa_agent/agent.py`, `qa_agent/jobs.py`, `qa_agent/server.py`, `web/src/api.ts`, `web/src/components/RunCard.tsx`, `web/src/styles.css`, `tests/test_agent.py`, `tests/test_server.py`, `docs/DECISIONS.md`
+
+**Interview line:** When a human takes over a run for a moment, the agent now gets the human's own explanation on resume instead of having to guess what changed.
+
+---
+
 ## [2026-11-04] Say why a click is blocked: switched-off elements and open menus
 
 **What we built:** When a click or hover fails because something "covers" the element, the browser layer now checks whether the element itself has `pointer-events: none`. If so, the error says the element is switched off and that the page probably needs something else first ("look for a message such as 'complete ... before ...'"). When the blocker is the page itself (`<html>` or `<body>`), the error says a menu or dialog is open and to choose an item or press Escape. Other blockers (a real overlay) keep the old message.

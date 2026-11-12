@@ -83,3 +83,4 @@
 | **Arrival (repeated-page warning)** | An action after which the browser is on a different page than before. From the 3rd arrival at the same page (query string ignored), the agent is told it may be going in circles. | `run_case()` in `agent.py` |
 | **Left behind** | State a test changed and did not put back (a customer still archived, a record the agent created). It belongs in the run summary, not in the bug list. | `SYSTEM_PROMPT` in `agent.py` |
 | **pointer-events: none** | A style that makes an element ignore the mouse, so clicks pass through to the element behind it. Pages use it to grey out a section until something else is done. | `Browser._act()` in `browser.py` |
+| **Resume note** | What the tester types when pressing Play on a paused run. The agent gets it with the page when the run continues. | `RunManager.play()` in `jobs.py`, `run_case()` in `agent.py` |

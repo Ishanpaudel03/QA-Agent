@@ -29,6 +29,7 @@ export function RunCard({ run, environment, onOpenImage, onActivity, onFinished 
   const [againBrowser, setAgainBrowser] = useState(run.headed === 1);
   const [starting, setStarting] = useState(false);
   const [againError, setAgainError] = useState("");
+  const [playNote, setPlayNote] = useState("");         // what you did while paused, sent with Play
 
   // A card without a stream (queued, or after its run ended) learns of changes only from the chat
   // reload: a queued run that was cancelled or has started, a run that has finished.
@@ -123,7 +124,8 @@ export function RunCard({ run, environment, onOpenImage, onActivity, onFinished 
 
   async function play() {
     try {
-      await api.play(run.id); // the server announces "running" again over the event stream
+      await api.play(run.id, playNote); // the server announces "running" again over the event stream
+      setPlayNote("");
     } catch { /* not paused any more: the next status event corrects the card */ }
   }
 
@@ -254,6 +256,11 @@ export function RunCard({ run, environment, onOpenImage, onActivity, onFinished 
                 ? "The browser window is still open: fix what you need there (close a popup, log in), then press Play."
                 : "This run is hidden, so there is no window to change; Pause just holds it."}
               {" "}It stops by itself after 30 minutes.
+              <label className="play-note">
+                Note for the agent (optional): what you did and what it should do next
+                <textarea value={playNote} onChange={(e) => setPlayNote(e.target.value)} rows={2} maxLength={2000}
+                  placeholder="For example: I opened the quote's share page; continue there and pay with the Finix test card." />
+              </label>
             </li>
           )}
           {live && status !== "paused" && (
