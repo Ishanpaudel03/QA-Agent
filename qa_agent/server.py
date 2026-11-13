@@ -95,6 +95,11 @@ class RerunIn(BaseModel):
     max_steps: Optional[int] = Field(default=None, ge=1, le=200)   # None: as the original run
     engine: Optional[Literal["openrouter", "claude_code"]] = None     # None: as the original run
     claude_model: Optional[str] = Field(default=None, max_length=64)  # None: the original run's Claude model, or sonnet
+    text: Optional[str] = Field(default=None, min_length=1, max_length=20000)   # None: the run's own text; else the tester's edit
+
+
+class PlayIn(BaseModel):
+    note: str = Field("", max_length=2000)   # what you did while paused and what the agent should do next
 
 
 class LoginIn(BaseModel):
@@ -262,8 +267,10 @@ def create_app(store: Store, media: LocalMedia, runs: RunManager, sessions_dir: 
         was_claude = old["model"].startswith(CLAUDE_PREFIX)
         engine = body.engine or ("claude_code" if was_claude else "openrouter")
         claude_model = _claude_choice(engine, body.claude_model or (old["model"][len(CLAUDE_PREFIX):] if was_claude else None))
+        goal = body.text if body.text and body.text.strip() else old["goal"]  # the tester may have edited it first
+        edited = goal != old["goal"]
         try:
-            placed = runs.submit_cases(old["conversation_id"], body.mode, old["goal"],
+            placed = runs.submit_cases(old["conversation_id"], body.mode, goal,
                                        headed=bool(old["headed"]) if body.show_browser is None else body.show_browser,
                                        max_steps=min(old["max_steps"], 200) if body.max_steps is None else body.max_steps,
                                        rerun_of=run_id, claude_model=claude_model)
@@ -274,7 +281,8 @@ def create_app(store: Store, media: LocalMedia, runs: RunManager, sessions_dir: 
             store.add_message(old["conversation_id"], "agent",
                               f"Found {len(placed)} test cases in run #{run_id}. Running them one after another, "
                               f"each with its own verdict and up to {placed[0][0]['max_steps']} steps.")
-        messages = [store.add_message(old["conversation_id"], "user", f"↻ Run #{run_id} again as {kind}\n\n{text}",
+        edit_note = " (text edited)" if edited else ""
+        messages = [store.add_message(old["conversation_id"], "user", f"↻ Run #{run_id} again as {kind}{edit_note}\n\n{text}",
                                       run_id=run["id"]) for run, text in placed]
         runs_started = [run for run, _ in placed]
         # `message` and `run` are the first one, as when a re-run always made exactly one run.
@@ -331,9 +339,9 @@ def create_app(store: Store, media: LocalMedia, runs: RunManager, sessions_dir: 
         return {"pausing": True, "note": "Holds after the current step."}
 
     @app.post("/api/runs/{run_id}/play")
-    def play_run(run_id: int):
+    def play_run(run_id: int, body: Optional[PlayIn] = None):
         _get("Run", store.get_run(run_id))
-        if not runs.play(run_id):
+        if not runs.play(run_id, body.note if body else ""):
             raise HTTPException(409, "This run is not paused")
         return {"playing": True}
 

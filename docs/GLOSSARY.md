@@ -91,3 +91,5 @@
 | **Headless (`claude -p`)** | Running Claude Code without its interactive screen, so another program can start it, give it a task and read the result. | `claude_runner.py` |
 | **Process group** | A process and all the processes it started. Stopping the group on Cancel makes sure no browser or MCP server is left running. | `_kill()` in `claude_runner.py` |
 | **Adopted run** | A run the web server created before the MCP session starts. The session records into it and takes its goal, mode and budget from the database instead of from the model. | `QASession(adopt_run=...)`, `QAService.adopt_run_id` |
+| **pointer-events: none** | A style that makes an element ignore the mouse, so clicks pass through to the element behind it. Pages use it to grey out a section until something else is done. | `Browser._act()` in `browser.py` |
+| **Resume note** | What the tester types when pressing Play on a paused run. The agent gets it with the page when the run continues. | `RunManager.play()` in `jobs.py`, `run_case()` in `agent.py` |

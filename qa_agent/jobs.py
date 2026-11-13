@@ -33,6 +33,7 @@ from .store import Store, _now
 MAX_PREVIOUS_BUGS = 30      # bug titles passed to a follow-up run; bounds the prompt size
 KEEP_EVENT_LOGS = 50        # live event logs kept in memory; older runs are read from the store
 HEARTBEAT_S = 15            # an SSE comment this often keeps proxies from closing the connection
+MAX_NOTE_CHARS = 2000       # the tester's note when pressing Play; it goes into every later model call, so keep it short
 PAUSE_LIMIT_S = 30 * 60     # a paused run holds the only worker and a browser; stop it if forgotten
 
 
@@ -114,6 +115,7 @@ class RunManager:
         # Pause, like cancel, is runtime state: it only matters while the run is alive in this
         # process, so it lives in memory and not in the database.
         self._paused: set[int] = set()
+        self._notes: dict[int, str] = {}   # what the tester typed when pressing Play, until the agent reads it
         self.pause_limit_s = PAUSE_LIMIT_S
         self._events: dict[int, list[dict]] = {}   # run id -> events so far, replayed to late subscribers
         self._cond = threading.Condition()          # wakes subscribers when an event is published
@@ -194,13 +196,24 @@ class RunManager:
             self._paused.add(run_id)
         return True
 
-    def play(self, run_id: int) -> bool:
-        """Let a paused run continue. False if it wasn't paused."""
+    def play(self, run_id: int, note: str = "") -> bool:
+        """Let a paused run continue. False if it wasn't paused.
+
+        `note` is what the tester did and what the agent should do next (for example "I opened the quote's
+        share page; pay with the Finix test card"). The agent reads it with the page when it resumes, and the
+        chat keeps a line about it so the history shows why the run changed direction.
+        """
+        note = note.strip()[:MAX_NOTE_CHARS]
         with self._cond:
             if run_id not in self._paused:
                 return False
+            if note:
+                self._notes[run_id] = note
             self._paused.discard(run_id)
             self._cond.notify_all()
+        run = self.store.get_run(run_id) if note else None
+        if run:
+            self.store.add_message(run["conversation_id"], "agent", f"▶ Resumed run #{run_id} with your note: {note}")
         return True
 
     def is_paused(self, run_id: int) -> bool:
@@ -266,6 +279,7 @@ class RunManager:
                 self.active_run = None
                 self._cancel.discard(run_id)
                 self._paused.discard(run_id)
+                self._notes.pop(run_id, None)
                 self._queue.task_done()
 
     def _hold_if_paused(self, run_id: int) -> float:
@@ -393,6 +407,7 @@ class RunManager:
             case, art, client, max_steps=run["max_steps"], headless=not run["headed"],
             on_step=on_step, explore=run["mode"] == "explore", session=session, on_bug=on_bug,
             should_stop=lambda: run_id in self._cancel, hold=lambda: self._hold_if_paused(run_id),
+            take_note=lambda: self._notes.pop(run_id, ""),
             browser_factory=self.browser_factory)
 
         saving_started = time.time()  # bugs, report files and the final message are part of the run's wall time too

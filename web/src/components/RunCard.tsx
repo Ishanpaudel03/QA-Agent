@@ -10,6 +10,7 @@ interface Props {
 }
 
 const LIVE: RunStatus[] = ["queued", "running", "paused"];
+const MAX_TEXT_CHARS = 20000; // same limit as the server's message text
 const CASE_HEADER = /^Case \d+ of \d+: /; // the header the splitter writes; same rule as the server
 
 /** One run inside the chat: its status, and its steps streaming in while it runs. */
@@ -29,6 +30,8 @@ export function RunCard({ run, environment, onOpenImage, onActivity, onFinished 
   const [againBrowser, setAgainBrowser] = useState(run.headed === 1);
   const [starting, setStarting] = useState(false);
   const [againError, setAgainError] = useState("");
+  const [againText, setAgainText] = useState(run.goal); // the text to run again: edit it before pressing Start
+  const [playNote, setPlayNote] = useState("");         // what you did while paused, sent with Play
 
   // A card without a stream (queued, or after its run ended) learns of changes only from the chat
   // reload: a queued run that was cancelled or has started, a run that has finished.
@@ -99,10 +102,21 @@ export function RunCard({ run, environment, onOpenImage, onActivity, onFinished 
       setAgainError("Max steps must be a whole number from 1 to 200.");
       return;
     }
+    if (!againText.trim()) {
+      setAgainError("The text to run can't be empty.");
+      return;
+    }
+    if (againText.length > MAX_TEXT_CHARS) {
+      setAgainError(`The text is too long: at most ${MAX_TEXT_CHARS} characters.`);
+      return;
+    }
     setStarting(true);
     setAgainError("");
     try {
-      await api.rerun(run.id, { mode: again, max_steps: n, show_browser: againBrowser });
+      await api.rerun(run.id, {
+        mode: again, max_steps: n, show_browser: againBrowser,
+        text: againText === run.goal ? undefined : againText, // unchanged: the server repeats the stored text
+      });
       setChooser(false);
       onFinished(); // reload the chat: the new message and run appear at the bottom
     } catch (e) {
@@ -123,7 +137,8 @@ export function RunCard({ run, environment, onOpenImage, onActivity, onFinished 
 
   async function play() {
     try {
-      await api.play(run.id); // the server announces "running" again over the event stream
+      await api.play(run.id, playNote); // the server announces "running" again over the event stream
+      setPlayNote("");
     } catch { /* not paused any more: the next status event corrects the card */ }
   }
 
@@ -200,6 +215,16 @@ export function RunCard({ run, environment, onOpenImage, onActivity, onFinished 
               <input type="number" min={1} max={200} value={againSteps} onChange={(e) => setAgainSteps(e.target.value)} />
             </label>
           </div>
+          <label className="rerun-text">
+            {again === "run" ? "Test case" : "Focus"} to run: edit it first if you want to change it
+            <textarea value={againText} onChange={(e) => setAgainText(e.target.value)} rows={8} />
+          </label>
+          {againText !== run.goal && (
+            <p className="rerun-hint">
+              Edited. This run keeps the new text; run #{run.id} keeps its own.{" "}
+              <button type="button" className="linklike" onClick={() => setAgainText(run.goal)}>Undo my changes</button>
+            </p>
+          )}
           {again === "run" && (
             <p className="rerun-hint">
               {CASE_HEADER.test(run.goal)
@@ -255,6 +280,11 @@ export function RunCard({ run, environment, onOpenImage, onActivity, onFinished 
                 ? "The browser window is still open: fix what you need there (close a popup, log in), then press Play."
                 : "This run is hidden, so there is no window to change; Pause just holds it."}
               {" "}It stops by itself after 30 minutes.
+              <label className="play-note">
+                Note for the agent (optional): what you did and what it should do next
+                <textarea value={playNote} onChange={(e) => setPlayNote(e.target.value)} rows={2} maxLength={2000}
+                  placeholder="For example: I opened the quote's share page; continue there and pay with the Finix test card." />
+              </label>
             </li>
           )}
           {live && status !== "paused" && (

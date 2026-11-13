@@ -86,5 +86,42 @@ class DisabledButtonInRealBrowserTest(unittest.TestCase):
         self.assertNotIn("no longer exist", result)
 
 
+@unittest.skipUnless(HAVE_PLAYWRIGHT, "playwright not installed")
+class CoveredElementInRealBrowserTest(unittest.TestCase):
+    """Run 106: a payment tile greyed out with pointer-events: none was reported as "covered by <div class=space-y-4>",
+    the unrelated parent behind it, and the agent chased overlays and scrolling instead of the real cause."""
+
+    def click_result(self, html):
+        with Browser(tempfile.mkdtemp()) as b:
+            b.page.set_content(html)
+            b.observe()
+            return b.execute("click", {"element_id": 1})
+
+    def test_a_switched_off_element_is_called_switched_off_not_covered_by_its_parent(self):
+        result = self.click_result('<body><div class="space-y-4"><button style="pointer-events:none">Partial payment</button></div>'
+                                   '<p>Please complete the shipping information before paying.</p></body>')
+        self.assertTrue(result.startswith("ERROR: Locator.click: Timeout"), result)
+        self.assertIn("switched off", result)
+        self.assertIn("complete ... before", result)
+        self.assertNotIn("something is covering it", result)
+
+    def test_a_real_overlay_is_still_reported_as_covering(self):
+        result = self.click_result('<body><button>Pay</button>'
+                                   '<div id="promo" style="position:fixed;inset:0;background:rgba(0,0,0,.3)">Promo</div></body>')
+        self.assertIn("something is covering it", result)
+        self.assertIn('id="promo"', result)
+        self.assertNotIn("switched off", result)
+
+
+class OpenMenuHintTest(unittest.TestCase):
+    @unittest.skipUnless(HAVE_PLAYWRIGHT, "playwright not installed")
+    def test_an_open_menu_or_dialog_is_named_when_the_page_itself_is_the_blocker(self):
+        # Ten of today's 29 errors had <html> as the "covering element": a menu or dialog was open.
+        h = hint(HEAD + RESOLVED + '      - <html lang="en" data-theme="light">…</html> intercepts pointer events\n    - retrying click action\n')
+        self.assertIn("a menu or dialog is open", h)
+        self.assertIn("Escape", h)
+        self.assertNotIn("covering", h)
+
+
 if __name__ == "__main__":
     unittest.main()

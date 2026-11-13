@@ -86,6 +86,63 @@ Newest entries at the top.
 **Files touched:** `qa_agent/session.py`, `qa_agent/mcp_server.py`, `qa_agent/cli.py`, `qa_agent/store.py` (`recent_runs`), `web/src/components/ChatView.tsx` (the no-key warning now points to Claude/Cursor), `requirements-mcp.txt`, `tests/test_session.py`, `tests/test_mcp_server.py`, `README.md`, `CLAUDE.md`, `.gitignore`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`
 
 **Interview line:** I turned my agent into an MCP server: the user's own Claude or Cursor supplies the model, and my server keeps the guardrails (site scope, budget, honest verdicts) that matter more when you no longer control the loop.
+## [2026-11-04] Edit the text of a run before running it again
+
+**What we built:** The "Run again" panel now shows the run's text in an editable box. Pressing Start runs the edited text as a new run linked to the original (`rerun_of`); the original keeps its own text, and the chat line says "(text edited)". "Undo my changes" restores the stored text. The server takes an optional `text` in `POST /api/runs/{id}/rerun` (same 12-case limit, same splitting, at most 20000 characters; empty or unchanged means the stored text).
+
+**Why:** After a run went wrong because the case lacked a detail (where the payment is made, which card to use), the only way to fix it was to paste the whole case again. Editing in place keeps the link between the runs and avoids copy mistakes.
+
+**Alternatives considered:**
+- A separate "Edit and run" button with a full-size editor: more room for long cases but one more control to learn; the existing panel already has mode, browser and steps.
+- Overwrite the original run's text: loses what the first run actually tested.
+
+**Trade-offs / limitations:** The box shows the stored text including the `Case N of M:` header and the shared intro that the splitter added; keep the header line so the text is not split again. Long cases are edited in a small box (it can be resized).
+
+**Key terms:** *Re-run link (`rerun_of`)*: the new run points to the run it repeats.
+
+**Files touched:** `qa_agent/server.py`, `web/src/api.ts`, `web/src/components/RunCard.tsx`, `web/src/styles.css`, `tests/test_server.py`, `docs/DECISIONS.md`
+
+**Interview line:** Re-running a test with a small fix no longer means pasting it again: the run's text is editable in place, and the new run stays linked to the one it came from.
+
+---
+
+## [2026-11-04] A note when pressing Play, so the agent knows what you did while it was paused
+
+**What we built:** While a run is paused, a note box appears under the run. Whatever you type is sent with Play (at most 2000 characters), added to the message the agent gets when it resumes ("The tester says: ... Follow this first."), and recorded in the chat ("▶ Resumed run #N with your note: ..."). Play with no note works as before.
+
+**Why:** In run 106 the tester paused, opened the quote's share page and resumed. The agent saw the new page but had no idea why it was there, hit a disabled payment tile and walked back to the reseller portal. A resume message that only says "the page may have changed" leaves the agent to guess.
+
+**Alternatives considered:**
+- A tool the agent calls to pause itself and ask for help: also useful, but a bigger change with more prompt rules; deferred.
+- Put the instruction in the test case: right for known needs, but the tester often learns what is missing only while watching.
+
+**Trade-offs / limitations:** The note is read once, so it only affects the next model call's context window until older messages are trimmed. The agent can still ignore it. Only a visible (headed) run has a window to do things in, but the note works for any paused run.
+
+**Key terms:** *Resume note*: the message the agent gets when a paused run continues, now with the tester's own words.
+
+**Files touched:** `qa_agent/agent.py`, `qa_agent/jobs.py`, `qa_agent/server.py`, `web/src/api.ts`, `web/src/components/RunCard.tsx`, `web/src/styles.css`, `tests/test_agent.py`, `tests/test_server.py`, `docs/DECISIONS.md`
+
+**Interview line:** When a human takes over a run for a moment, the agent now gets the human's own explanation on resume instead of having to guess what changed.
+
+---
+
+## [2026-11-04] Say why a click is blocked: switched-off elements and open menus
+
+**What we built:** When a click or hover fails because something "covers" the element, the browser layer now checks whether the element itself has `pointer-events: none`. If so, the error says the element is switched off and that the page probably needs something else first ("look for a message such as 'complete ... before ...'"). When the blocker is the page itself (`<html>` or `<body>`), the error says a menu or dialog is open and to choose an item or press Escape. Other blockers (a real overlay) keep the old message.
+
+**Why:** In run 106 the payment tile was greyed out because the page said "Please complete the shipping information before paying". Because the tile ignores clicks, the click lands on the parent behind it, so Playwright named an unrelated `<div class="space-y-4">` as the "cover". The agent tried scrolling and clicking again for 10 steps, then left the page. Across today's runs, 10 of 29 errors named `<html>`, which means an open menu or dialog.
+
+**Alternatives considered:**
+- Scroll the element to the middle of the window and retry (for sticky headers): I first planned this, then tested simple sticky and fixed headers and Playwright's own click already handled them, so there was no failure to fix and I did not add it.
+- Force the click (`force=True`): would click the wrong thing and report success.
+
+**Trade-offs / limitations:** The diagnosis is a hint to the model, not a fix: it still has to do the missing step. A page that greys out a section in another way (a covering `div`, a `disabled` attribute) keeps its old message. Sticky bars that really hide a target are not handled yet; if they show up in the run data they need a real example to test with.
+
+**Key terms:** *`pointer-events: none`*: a style that makes an element ignore the mouse, so clicks pass through to whatever is behind it.
+
+**Files touched:** `qa_agent/browser.py`, `tests/test_browser_errors.py`, `docs/DECISIONS.md`
+
+**Interview line:** The agent kept being told an unrelated div "covered" a greyed-out button, so the error now says the button is switched off and that something else must be done first.
 
 ---
 

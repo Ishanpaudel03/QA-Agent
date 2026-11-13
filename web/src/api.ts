@@ -179,9 +179,12 @@ export const api = {
   run: (id: number) => request<RunDetail>("GET", `/api/runs/${id}`),
   cancel: (id: number) => request<{ cancelling: boolean }>("POST", `/api/runs/${id}/cancel`),
   pause: (id: number) => request<{ pausing: boolean }>("POST", `/api/runs/${id}/pause`),
-  play: (id: number) => request<{ playing: boolean }>("POST", `/api/runs/${id}/play`),
+  // `note`: what you did while it was paused and what the agent should do next (the server keeps at most 2000 characters)
+  play: (id: number, note?: string) =>
+    request<{ playing: boolean }>("POST", `/api/runs/${id}/play`, note?.trim() ? { note: note.trim() } : undefined),
   // "Run again": the same text as a new run in this chat. Blank settings mean "as the original run".
-  rerun: (id: number, opts: { mode: RunMode; max_steps?: number; show_browser?: boolean }) =>
+  // `text`: the run's text after you edited it; leave it out to repeat the text as it was
+  rerun: (id: number, opts: { mode: RunMode; max_steps?: number; show_browser?: boolean; text?: string }) =>
     request<{ message: Message; run: Run; messages: Message[]; runs: Run[] }>("POST", `/api/runs/${id}/rerun`, opts),
   eventsUrl: (id: number) => `/api/runs/${id}/events`,
 };
