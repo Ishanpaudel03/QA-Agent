@@ -167,7 +167,7 @@ Then ask it, for example: *"Use qa-agent to run this test case on the Staging si
 
 ### Or start it from the web UI (Claude Code engine)
 
-If Claude Code is installed and logged in on this computer, the chat box gets a choice of **who does the thinking**: *Our model* (the key in `.env`) or *Claude Code* with a model picker (Sonnet, Opus, Haiku). Pick Claude Code, send, and the server starts `claude -p` for you with qa-agent attached. Steps stream in live as usual, **Cancel** works, and **no OpenRouter key is needed**. You can keep both set up and choose per message.
+If Claude Code is installed and logged in on this computer, the chat box gets a choice of **who does the thinking**: *Our model* (the key in `.env`) or *Claude Code* with a model picker (Sonnet, Opus, Haiku). Pick Claude Code, send, and the server starts `claude -p` for you with qa-agent attached. Steps stream in live as usual, **Cancel** works, and **no OpenRouter key is needed**. You can keep both set up and choose per message, and **Run again** offers the same choice (it starts from the engine the run used).
 
 - **Login:** Claude Code uses the login you already have (for example your company's). qa-agent never sees a token. Anthropic does not allow third-party apps to use a Claude.ai plan login, which is why the UI starts Claude Code itself instead of calling the API with your login.
 - **What it needs:** the `claude` command on your PATH, and the MCP environment above (`.venv-mcp`, found next to the repo; set `QA_AGENT_MCP_PYTHON` to use another). If either is missing, the choice is greyed out with the reason.

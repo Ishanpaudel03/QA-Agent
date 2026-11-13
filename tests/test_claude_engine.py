@@ -251,6 +251,27 @@ class ApiTest(EngineBase):
         self.runs.wait_idle()
         self.assertEqual(self.store.get_run(other["id"])["model"], "claude-code:haiku")
 
+    def test_run_again_can_switch_a_claude_run_to_our_model_and_back(self):
+        """The Run again form lets the tester change the engine without retyping the case."""
+        first = self.send(engine="claude_code", claude_model="sonnet").json()["run"]
+        self.runs.wait_idle()
+        ours = self.api.post(f"/api/runs/{first['id']}/rerun", json={"mode": "explore", "engine": "openrouter"}).json()["run"]
+        self.runs.wait_idle()   # (its worker fails here on purpose: this test server has no model client)
+        self.assertEqual(self.store.get_run(ours["id"])["model"], "openrouter:deepseek")
+        self.assertEqual(self.store.get_run(ours["id"])["rerun_of"], first["id"])
+        back = self.api.post(f"/api/runs/{ours['id']}/rerun",
+                             json={"mode": "run", "engine": "claude_code", "claude_model": "opus"}).json()["run"]
+        self.runs.wait_idle()
+        self.assertEqual(self.store.get_run(back["id"])["model"], "claude-code:opus")
+
+    def test_run_again_on_claude_code_is_refused_when_it_cannot_start(self):
+        first = self.send(engine="claude_code").json()["run"]
+        self.runs.wait_idle()
+        self.claude.usable = (False, "Claude Code is not installed (the `claude` command was not found).")
+        r = self.api.post(f"/api/runs/{first['id']}/rerun", json={"mode": "run", "engine": "claude_code"})
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(len(self.store.list_runs(self.chat["id"])), 1)   # nothing was queued
+
     def test_pause_on_a_claude_run_is_a_409(self):
         release, started = threading.Event(), threading.Event()
 

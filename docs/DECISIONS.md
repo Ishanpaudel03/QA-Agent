@@ -4,6 +4,26 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-13] "Run again" can choose the engine: our model or Claude Code (with a model)
+
+**What we built:** The "Run again" form now has the same "Our model | Claude Code" choice and Claude model dropdown as the chat box. It starts from the engine and Claude model the repeated run used (read from the run's `model` label), warns and disables Start when that engine is not usable here, and sends the choice explicitly to the rerun route. The picker, the "not available" warning and the fallback rule moved into shared code (`engines.ts`, `EnginePicker.tsx`) that the chat box now uses too.
+
+**Why:** After the Claude Code engine arrived, repeating a case on a different engine (our model after a Claude run, Haiku after a Sonnet run) meant retyping it in the chat box. The server already accepted `engine` and `claude_model` on rerun; only the form lacked the control.
+
+**Alternatives considered:**
+- Copy the controls into the rerun form: two copies of the fallback rule and warning text would drift apart.
+- Default the form to the chat box's remembered engine: a rerun should repeat how the run was made unless the tester changes it, which is also what the server does when the fields are omitted.
+
+**Trade-offs / limitations:** No frontend test framework exists (adding one is a new dependency), so the form is checked by the typecheck and by hand; the server side has tests for switching either way and for a refusal when Claude Code is unavailable. For Claude Code the form says a text with several cases is not split.
+
+**Key terms:** *Engine*: who does the thinking in a run (our model or Claude Code).
+
+**Files touched:** `web/src/engines.ts`, `web/src/components/EnginePicker.tsx`, `web/src/components/ChatView.tsx`, `web/src/components/RunCard.tsx`, `web/src/api.ts`, `tests/test_claude_engine.py`, `docs/DECISIONS.md`
+
+**Interview line:** I extracted the engine choice into one shared component so the chat box and "Run again" cannot disagree about which engines are usable, and the form defaults to how the original run was made.
+
+---
+
 ## [2026-11-12] Fix: a Claude Code run opened the browser logged out because the saved login path was relative
 
 **What we built:** `Store.login_file(target)` finds a site's saved login (the "Log in now" file) even when the stored path is relative to a folder other than the current one, by also trying `<data folder>/sessions/<file name>`. The session, the run manager and the MCP site list all use it. New logins are now stored as absolute paths (`serve` makes the sessions folder absolute).

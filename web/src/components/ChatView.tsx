@@ -1,5 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import { api, type ConversationDetail, type Engine, type RunMode, type Status, type Target } from "../api";
+import { api, type ConversationDetail, type Engine, type RunMode, type Target } from "../api";
+import { resolveEngine, type Engines } from "../engines";
+import { EnginePicker, EngineWarning } from "./EnginePicker";
 import { RunCard } from "./RunCard";
 
 const QUEUE_POLL_MS = 3000;
@@ -8,7 +10,7 @@ const MAX_CASES_PER_MESSAGE = 12; // same limit as the server (splitter.MAX_CASE
 interface Props {
   detail: ConversationDetail;
   targets: Target[];
-  engines: Status["engines"] | null; // null until the server has answered
+  engines: Engines; // null until the server has answered
   bugCount: number;
   onReload: () => void;        // reload this chat (messages, runs)
   onActivity: () => void;      // live step/bug: refresh the bug log
@@ -144,6 +146,7 @@ export function ChatView(props: Props) {
                 <RunCard
                   run={run}
                   environment={target.name}
+                  engines={props.engines}
                   onOpenImage={props.onOpenImage}
                   onActivity={() => {
                     const follow = nearBottom();
@@ -210,8 +213,6 @@ const SHOW_BROWSER_KEY = "qa-agent.showBrowser";
 const MAX_STEPS_KEY = "qa-agent.maxSteps";
 const ENGINE_KEY = "qa-agent.engine";
 const CLAUDE_MODEL_KEY = "qa-agent.claudeModel";
-const ENGINE_NAMES: Record<Engine, string> = { openrouter: "Our model", claude_code: "Claude Code" };
-const FALLBACK_CLAUDE_MODELS = ["sonnet", "opus", "haiku"];
 
 function readEngine(): Engine {
   try {
@@ -245,17 +246,12 @@ function readMaxSteps(): string {
   }
 }
 
-function Composer({ conversationId, engines, onSent }: { conversationId: number; engines: Status["engines"] | null; onSent: () => void }) {
+function Composer({ conversationId, engines, onSent }: { conversationId: number; engines: Engines; onSent: () => void }) {
   const [mode, setMode] = useState<RunMode>("explore");
   const [chosenEngine, setChosenEngine] = useState<Engine>(readEngine);
   const [claudeModel, setClaudeModel] = useState(readClaudeModel);
-  // Until the server answers, behave as before (our model). A remembered choice that is not usable on this
-  // computer falls back to the other engine, if that one works, so the box is never stuck on a dead choice.
-  const usable = (e: Engine) => (engines ? engines[e].available : e === "openrouter");
-  const other: Engine = chosenEngine === "openrouter" ? "claude_code" : "openrouter";
-  const engine: Engine = usable(chosenEngine) || !usable(other) ? chosenEngine : other;
-  const blocked = !usable(engine);
-  const claudeModels = engines?.claude_code.models ?? FALLBACK_CLAUDE_MODELS;
+  // A remembered choice that is not usable on this computer falls back to the other engine (see resolveEngine).
+  const { engine, blocked } = resolveEngine(engines, chosenEngine);
   const [showBrowser, setShowBrowser] = useState(readShowBrowser);
   const [maxSteps, setMaxSteps] = useState(readMaxSteps);
   const [text, setText] = useState("");
@@ -289,15 +285,7 @@ function Composer({ conversationId, engines, onSent }: { conversationId: number;
 
   return (
     <form className="composer" onSubmit={(e) => { e.preventDefault(); send(); }}>
-      {blocked && engines && (
-        <p className="warn">
-          {ENGINE_NAMES[engine]} is not available: {engines[engine].reason}{" "}
-          {usable(other)
-            ? `Choose ${ENGINE_NAMES[other]} above instead.`
-            : "You can also connect Claude Code, Claude Desktop or Cursor to qa-agent from outside and let them run the test " +
-              "(see \"Use it from Claude Code, Claude Desktop or Cursor\" in the README). Their runs appear here afterwards."}
-        </p>
-      )}
+      <EngineWarning engines={engines} engine={engine} />
       {error && <p className="warn" role="alert">{error}</p>}
       <div className="composer-row">
         <div className="segmented" role="radiogroup" aria-label="Mode">
@@ -308,26 +296,15 @@ function Composer({ conversationId, engines, onSent }: { conversationId: number;
             </button>
           ))}
         </div>
-        <div className="segmented" role="radiogroup" aria-label="Who does the thinking">
-          {(["openrouter", "claude_code"] as const).map((e) => (
-            <button key={e} type="button" role="radio" aria-checked={engine === e}
-              className={engine === e ? "on" : ""} onClick={() => {
-                setChosenEngine(e);
-                try { localStorage.setItem(ENGINE_KEY, e); } catch { /* private mode */ }
-              }}
-              title={usable(e) ? undefined : engines?.[e].reason}>
-              {ENGINE_NAMES[e]}
-            </button>
-          ))}
-        </div>
-        {engine === "claude_code" && (
-          <select aria-label="Claude model" value={claudeModel} onChange={(e) => {
-            setClaudeModel(e.target.value);
-            try { localStorage.setItem(CLAUDE_MODEL_KEY, e.target.value); } catch { /* private mode */ }
-          }}>
-            {claudeModels.map((m) => <option key={m} value={m}>{m.charAt(0).toUpperCase() + m.slice(1)}</option>)}
-          </select>
-        )}
+        <EnginePicker engines={engines} engine={engine} model={claudeModel}
+          onEngine={(e) => {
+            setChosenEngine(e);
+            try { localStorage.setItem(ENGINE_KEY, e); } catch { /* private mode */ }
+          }}
+          onModel={(m) => {
+            setClaudeModel(m);
+            try { localStorage.setItem(CLAUDE_MODEL_KEY, m); } catch { /* private mode */ }
+          }} />
         <label className="switch" title="Open a visible Chrome window for this run, so you can watch the agent">
           <input
             id="show-browser"

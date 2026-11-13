@@ -184,7 +184,8 @@ export const api = {
     request<{ playing: boolean }>("POST", `/api/runs/${id}/play`, note?.trim() ? { note: note.trim() } : undefined),
   // "Run again": the same text as a new run in this chat. Blank settings mean "as the original run".
   // `text`: the run's text after you edited it; leave it out to repeat the text as it was
-  rerun: (id: number, opts: { mode: RunMode; max_steps?: number; show_browser?: boolean; text?: string }) =>
+  rerun: (id: number, opts: { mode: RunMode; max_steps?: number; show_browser?: boolean; text?: string;
+                              engine?: Engine; claude_model?: string }) =>
     request<{ message: Message; run: Run; messages: Message[]; runs: Run[] }>("POST", `/api/runs/${id}/rerun`, opts),
   eventsUrl: (id: number) => `/api/runs/${id}/events`,
 };

@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
-import { api, type Run, type RunMode, type RunStatus, type Step } from "../api";
+import { api, type Engine, type Run, type RunMode, type RunStatus, type Step } from "../api";
+import { engineOfRun, resolveEngine, type Engines } from "../engines";
+import { EnginePicker, EngineWarning } from "./EnginePicker";
 
 interface Props {
   run: Run;
   environment: string; // the chat's current site, named in the "Run again" chooser
+  engines: Engines; // which engines this computer can use, for the "Run again" chooser
   onOpenImage: (url: string) => void;
   onActivity: () => void; // a step or bug arrived: the chat may scroll and the bug log refresh
   onFinished: () => void; // the run ended: reload the chat to show the agent's reply
@@ -14,7 +17,7 @@ const MAX_TEXT_CHARS = 20000; // same limit as the server's message text
 const CASE_HEADER = /^Case \d+ of \d+: /; // the header the splitter writes; same rule as the server
 
 /** One run inside the chat: its status, and its steps streaming in while it runs. */
-export function RunCard({ run, environment, onOpenImage, onActivity, onFinished }: Props) {
+export function RunCard({ run, environment, engines, onOpenImage, onActivity, onFinished }: Props) {
   const [status, setStatus] = useState<RunStatus>(run.status);
   const [steps, setSteps] = useState<Step[]>([]);
   const [open, setOpen] = useState(LIVE.includes(run.status));
@@ -31,6 +34,11 @@ export function RunCard({ run, environment, onOpenImage, onActivity, onFinished 
   const [starting, setStarting] = useState(false);
   const [againError, setAgainError] = useState("");
   const [againText, setAgainText] = useState(run.goal); // the text to run again: edit it before pressing Start
+  // Run again starts from how THIS run was made (its engine and Claude model), not from the chat box's remembered choice.
+  const original = engineOfRun(run.model);
+  const [againEngine, setAgainEngine] = useState<Engine>(original.engine);
+  const [againModel, setAgainModel] = useState(original.claudeModel ?? "sonnet");
+  const { engine: chosenEngine, blocked: engineBlocked } = resolveEngine(engines, againEngine);
   const [playNote, setPlayNote] = useState("");         // what you did while paused, sent with Play
 
   // A card without a stream (queued, or after its run ended) learns of changes only from the chat
@@ -110,12 +118,14 @@ export function RunCard({ run, environment, onOpenImage, onActivity, onFinished 
       setAgainError(`The text is too long: at most ${MAX_TEXT_CHARS} characters.`);
       return;
     }
+    if (engineBlocked) return; // the form already says why; Start is disabled too
     setStarting(true);
     setAgainError("");
     try {
       await api.rerun(run.id, {
         mode: again, max_steps: n, show_browser: againBrowser,
         text: againText === run.goal ? undefined : againText, // unchanged: the server repeats the stored text
+        engine: chosenEngine, ...(chosenEngine === "claude_code" ? { claude_model: againModel } : {}),
       });
       setChooser(false);
       onFinished(); // reload the chat: the new message and run appear at the bottom
@@ -206,6 +216,8 @@ export function RunCard({ run, environment, onOpenImage, onActivity, onFinished 
                 </button>
               ))}
             </div>
+            <EnginePicker engines={engines} engine={chosenEngine} model={againModel}
+              onEngine={setAgainEngine} onModel={setAgainModel} />
             <label className="switch" title="Open a visible Chrome window for this run, so you can watch the agent">
               <input type="checkbox" checked={againBrowser} onChange={(e) => setAgainBrowser(e.target.checked)} />
               Show browser
@@ -225,12 +237,20 @@ export function RunCard({ run, environment, onOpenImage, onActivity, onFinished 
               <button type="button" className="linklike" onClick={() => setAgainText(run.goal)}>Undo my changes</button>
             </p>
           )}
-          {again === "run" && (
+          <EngineWarning engines={engines} engine={chosenEngine} />
+          {chosenEngine === "claude_code" ? (
             <p className="rerun-hint">
-              {CASE_HEADER.test(run.goal)
-                ? "This is already a single case, so it runs as one test case."
-                : "If the text holds several test cases, it is split into one run per case, each with its own verdict and step budget."}
+              Runs with your Claude login on this computer (Claude Code). No Pause for these runs, and a text with
+              several test cases is not split: it runs as one, so repeat one case at a time.
             </p>
+          ) : (
+            again === "run" && (
+              <p className="rerun-hint">
+                {CASE_HEADER.test(run.goal)
+                  ? "This is already a single case, so it runs as one test case."
+                  : "If the text holds several test cases, it is split into one run per case, each with its own verdict and step budget."}
+              </p>
+            )
           )}
           {again !== run.mode && (
             <p className="rerun-hint">
@@ -241,7 +261,7 @@ export function RunCard({ run, environment, onOpenImage, onActivity, onFinished 
           )}
           {againError && <p className="warn" role="alert">{againError}</p>}
           <div className="rerun-row">
-            <button type="submit" className="btn small primary" disabled={starting}>{starting ? "Starting…" : "Start"}</button>
+            <button type="submit" className="btn small primary" disabled={starting || engineBlocked}>{starting ? "Starting…" : "Start"}</button>
             <button type="button" className="btn small ghost" onClick={() => setChooser(false)}>Cancel</button>
           </div>
         </form>
