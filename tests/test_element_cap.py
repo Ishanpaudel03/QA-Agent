@@ -83,7 +83,7 @@ class ElementCapTest(unittest.TestCase):
             "<button style='width:20px;height:20px;padding:0'>x</button>" for _ in range(300)) + "</body>"
         obs = self.observe(crowded)
         self.assertEqual(len(listed_ids(obs)), MAX_ELEMENTS)
-        self.assertIn("150 of them on screen", obs)
+        self.assertIn(f"{300 - MAX_ELEMENTS} of them on screen", obs)   # all 300 are on screen, MAX_ELEMENTS are listed
 
     def test_note_wording(self):
         self.assertEqual(_cut_note(0, 0), "")

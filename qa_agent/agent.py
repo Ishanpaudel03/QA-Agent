@@ -11,6 +11,8 @@ loop works with any provider in llm.PROVIDERS.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -202,6 +204,8 @@ class Step:
     prompt_tokens: int = 0     # size of the request that chose this step: a growing number means a growing prompt
     retries: int = 0           # extra model attempts (provider slow or rate-limiting)
     retry_s: float = 0.0       # seconds spent waiting between those attempts
+    label: str = ""            # what the action was done to, e.g. `button "More actions"` ("" for page-wide actions)
+    repeat_warning: int = 0    # 0, or how firmly the repeat guard spoke up on this step (1 warning, 2 firm)
 
 
 @dataclass
@@ -250,6 +254,70 @@ RESUME_NOTE = ("The run was paused and then continued. The page may have changed
                "may have changed what you are testing (for example logged in as a different user). Continue the "
                "test from the page as it is now. Do not look into who is logged in or what the account may do "
                "unless the test asks for that.")
+
+
+REPEAT_ACTIONS = 3  # from the 3rd repeat (see RepeatGuard), the tool result says so. Run 130 spent 50 steps
+                    # reopening the same menus: the page URL never changed, so REPEAT_VISITS never fired.
+REPEAT_FIRM = 5     # from the 5th, a firmer message that names the controls it keeps cycling through (run 134)
+_RECENT_WINDOW = 15 # how many recent actions the firm message looks back over
+
+
+def _obs_key(obs: str) -> str:
+    """The page as the model saw it, minus the one-off events section, so the same page state gives the same key."""
+    page = obs.split("\n--- New console", 1)[0].rstrip()   # rstrip: the events section leaves a blank line behind
+    return hashlib.sha1(page.encode()).hexdigest()[:16]
+
+
+@dataclass
+class Repeat:
+    """What the guard says about one action: the text to add to the tool result, and how firmly (0 none, 1, 2)."""
+    text: str = ""
+    level: int = 0
+
+
+class RepeatGuard:
+    """Notices the agent doing the same thing again without learning anything new. Two checks, either one counts:
+
+    - BEFORE: the same action on a page that looked exactly the same before it (ids are stable within one
+      observation, so the same id on the same page is the same element). Catches open-menu, Escape, open-menu.
+    - OUTCOME: the same action on the same control (by its label, because ids are renumbered every page) that ended
+      on exactly the same page as last time. Run 134 cycled five menus, so the page BEFORE often differed a little,
+      but opening "Tax breakdown" showed the same popup every time.
+
+    A legitimate repeat changes something: adding a product eleven times changes the quote each time, so neither
+    key repeats and nothing is said. It only ever warns; the action always runs.
+    """
+
+    def __init__(self) -> None:
+        self._counts: dict[tuple, int] = {}
+        self._recent: list[str] = []   # what the last actions were done to, for the firm message
+
+    def _bump(self, key: tuple) -> int:
+        self._counts[key] = self._counts.get(key, 0) + 1
+        return self._counts[key]
+
+    def check(self, obs_before: str, name: str, args: dict, label: str = "", obs_after: str | None = None) -> Repeat:
+        """Call once per action, after it ran. `obs_after` is None when no page was read (a quick typing step)."""
+        what = f"{name} {label}".strip()
+        self._recent = (self._recent + [what])[-_RECENT_WINDOW:]
+        n = self._bump(("before", _obs_key(obs_before), name, json.dumps(args, sort_keys=True, default=str)))
+        if obs_after is not None:
+            # The control by name, not id; the other arguments (a key, a text) still matter.
+            rest = json.dumps({k: v for k, v in args.items() if k != "element_id"}, sort_keys=True, default=str)
+            control = label or ("id" + str(args.get("element_id", "")) if "element_id" in args else "")
+            n = max(n, self._bump(("outcome", name, control, rest, _obs_key(obs_after))))
+        if n < REPEAT_ACTIONS:
+            return Repeat()
+        if n < REPEAT_FIRM:
+            return Repeat(f"\n\nYou have now done this exact action ({what}) {n} times with the page looking exactly the "
+                          "same each time. Doing it again will not tell you anything new: try a different way to do the "
+                          "test step, or finish and say what blocked you.", 1)
+        cycling = sorted({w for w in self._recent if self._recent.count(w) >= 2})
+        names = ", ".join(cycling[:6]) or what
+        return Repeat(f"\n\nSTOP repeating. You have done {what} {n} times with the same result, and your recent "
+                      f"actions keep going round the same controls ({names}). You already have what these show. Move on "
+                      "to the next step of the test now, or call finish with what you verified and list the rest in "
+                      "not_checked.", 2)
 
 
 def _page_key(url: str) -> str:
@@ -324,6 +392,7 @@ def run_case(
     on_bug: Callable[[dict], None] | None = None,
     should_stop: Callable[[], bool] | None = None,      # the UI's Cancel button; checked between steps
     hold: Callable[[], float] | None = None,            # the UI's Pause button: blocks while paused, returns seconds held
+    take_note: Callable[[], str] | None = None,         # what the tester typed when pressing Play (read once)
 ) -> CaseResult:
     """Run one scripted test case, or (explore=True) explore case.url freely and report bugs.
 
@@ -348,11 +417,12 @@ def run_case(
             intro = (f"Explore this web application and find bugs. You have {max_steps} actions.\n\n"
                      f"<focus>\n{case.body}\n</focus>" if explore else
                      f"Run this test case.\n\n<test_case>\n{case.body}\n</test_case>")
+            last_obs = browser.observe()   # the page as the model last saw it, for the repeat guard
             messages = [
                 {"role": "system", "content": EXPLORE_PROMPT if explore else SYSTEM_PROMPT},
                 {"role": "user", "content": [
                     {"type": "text", "text": intro},
-                    {"type": "text", "text": f"{first}{OBS_SEP}{browser.observe()}"},
+                    {"type": "text", "text": f"{first}{OBS_SEP}{last_obs}"},
                 ]},
             ]
             result.startup_ms = round((time.time() - started) * 1000)
@@ -360,12 +430,14 @@ def run_case(
             finished = False
             nudged = False
             visits: dict[str, int] = {}  # how many times each page was arrived at
+            repeats = RepeatGuard()
             calls = 0
             carry_model_ms, carry_retries, carry_retry_s = 0, 0, 0.0  # model time not yet charged to a step
             while len(result.steps) < max_steps and calls < max_calls and not finished:
                 # Pause sits before the cancel check, so Cancel still works on a paused run.
                 held = hold() if hold else 0.0
                 paused_s += held
+                note = (take_note() if take_note else "") if held else ""
                 if should_stop and should_stop():
                     result.summary = f"Cancelled by the user after {len(result.steps)} step(s)."
                     break
@@ -373,9 +445,11 @@ def run_case(
                     # The user may have changed the page while we waited (closed a popup, logged in),
                     # so the last observation the model saw can be stale. Show it the page as it is now.
                     # Two text parts, like the first message, so _compact trims the old page later.
+                    last_obs = browser.observe()
                     messages.append({"role": "user", "content": [
-                        {"type": "text", "text": RESUME_NOTE},
-                        {"type": "text", "text": f"Current page:\n{browser.observe()}"},
+                        {"type": "text", "text": RESUME_NOTE + (f"\n\nThe tester says: {note}\nFollow this first."
+                                                                if note else "")},
+                        {"type": "text", "text": f"Current page:\n{last_obs}"},
                     ]})
                 _compact(messages)
                 asked_at = time.time()
@@ -440,6 +514,9 @@ def run_case(
                     # next action depends on, and typing + Enter submits. A field typed into is a quiet action.
                     quick = tc is not last_action and tc.name == "type" and not tc.args.get("press_enter")
                     url_before = _page_key(browser.url)
+                    # Both read before acting: the next observation renumbers the ids and replaces the page.
+                    label = browser.label_of(tc.args.get("element_id")) if "element_id" in tc.args else ""
+                    obs_before = last_obs
                     acted_at = time.time()
                     action_result = browser.execute(tc.name, tc.args, quick=True) if quick else browser.execute(tc.name, tc.args)
                     if explore and not _on_site(browser.url, site_host):
@@ -449,8 +526,11 @@ def run_case(
                     if quick:  # no observation: it would also re-number the ids the rest of this reply is using
                         content = f"{action_result}\n\n[the page is shown after the last action of this reply]"
                     else:
-                        content = f"{action_result}{OBS_SEP}{browser.observe()}"
+                        last_obs = browser.observe()
+                        content = f"{action_result}{OBS_SEP}{last_obs}"
                     content += f"\n\n[actions left: {max_steps - n}]"
+                    repeat = repeats.check(obs_before, tc.name, tc.args, label, obs_after=None if quick else last_obs)
+                    content += repeat.text
                     arrived = _page_key(browser.url)
                     if arrived != url_before:
                         visits[arrived] = visits.get(arrived, 0) + 1
@@ -469,7 +549,8 @@ def run_case(
                     logged_args = {**tc.args, "text": "(hidden: card field)"} if hide_text else dict(tc.args)
                     step = Step(n, tc.name, logged_args, action_result, shot_path.name, thought,
                                 model_ms=carry_model_ms, act_ms=act_ms, prompt_tokens=turn_tokens,
-                                retries=carry_retries, retry_s=round(carry_retry_s, 1))
+                                retries=carry_retries, retry_s=round(carry_retry_s, 1), label=label,
+                                repeat_warning=repeat.level)
                     thought = ""  # attach the reasoning to the first action of the turn only
                     carry_model_ms, carry_retries, carry_retry_s, turn_tokens = 0, 0, 0.0, 0
                     result.steps.append(step)

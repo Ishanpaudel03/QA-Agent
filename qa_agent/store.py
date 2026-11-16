@@ -14,10 +14,12 @@ Rules kept throughout:
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 from .report import SEVERITY_ORDER
 
@@ -133,12 +135,65 @@ MIGRATIONS = [
     ALTER TABLE runs ADD COLUMN launch_ms     INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE runs ADD COLUMN first_page_ms INTEGER NOT NULL DEFAULT 0;
     """,
+    # 8: what a Claude Code run really cost. input_tokens adds cache reads to fresh input, which overstates
+    #    the bill, so the parts are kept apart. Zero = not measured (older runs, and runs on our own loop).
+    """
+    ALTER TABLE runs ADD COLUMN cost_usd      REAL    NOT NULL DEFAULT 0;
+    ALTER TABLE runs ADD COLUMN num_turns     INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE runs ADD COLUMN cache_read    INTEGER NOT NULL DEFAULT 0;  -- input re-read from the prompt cache
+    ALTER TABLE runs ADD COLUMN cache_created INTEGER NOT NULL DEFAULT 0;  -- input written to the prompt cache
+    """,
+    # 9: "this is intended behaviour". One row per thing the tester marked on a bug card, kept per SITE (target),
+    #    not per chat, so a new chat months later still knows. bugs.intended_id points at the row for the bug
+    #    that was marked and for later bugs the backstop matched; deleting the row clears those links.
+    """
+    CREATE TABLE intended (
+        id              INTEGER PRIMARY KEY,
+        target_id       INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
+        title           TEXT NOT NULL,
+        expected        TEXT NOT NULL DEFAULT '',
+        actual          TEXT NOT NULL DEFAULT '',
+        url_path        TEXT NOT NULL DEFAULT '',   -- the page, as url_path_key() writes it
+        note            TEXT NOT NULL DEFAULT '',   -- the tester's "why this is intended"
+        source_bug_id   INTEGER,                    -- the bug that was marked (it may be deleted later)
+        created_at      TEXT NOT NULL,
+        last_matched_at TEXT                        -- the last time a new bug matched this row
+    );
+    CREATE INDEX idx_intended_target ON intended(target_id, id);
+    ALTER TABLE bugs ADD COLUMN intended_id INTEGER REFERENCES intended(id) ON DELETE SET NULL;
+    """,
+    # 10: what each step acted on (`button "More actions"`), so a run's repeated clicks can be read afterwards;
+    #     the step's element id alone says nothing because ids are renumbered on every page.
+    """
+    ALTER TABLE steps ADD COLUMN label TEXT NOT NULL DEFAULT '';
+    """,
+    # 11: whether the repeat guard spoke up on a step (0 no, 1 warning, 2 firm), so "did it fire, and did the agent
+    #     move on?" can be answered from the database instead of guessed.
+    """
+    ALTER TABLE steps ADD COLUMN repeat_warning INTEGER NOT NULL DEFAULT 0 CHECK (repeat_warning IN (0, 1, 2));
+    """,
 ]
 
 # The only columns callers may change after creation.
 _TARGET_FIELDS = {"name", "base_url", "rules", "session_path"}
 _RUN_FIELDS = {"status", "verdict", "summary", "error", "input_tokens", "output_tokens",
-               "run_dir", "finished_at", "startup_ms", "finish_ms", "closing_ms", "launch_ms", "first_page_ms"}
+               "run_dir", "finished_at", "startup_ms", "finish_ms", "closing_ms", "launch_ms", "first_page_ms",
+               "cost_usd", "num_turns", "cache_read", "cache_created"}
+
+
+_ID_SEGMENT = re.compile(r"^(\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$", re.I)
+
+
+def url_path_key(url: str) -> str:
+    """The page a bug was seen on, in a form that is the same across records: no host, query or fragment,
+    and numbers or UUIDs in the path become {id}, so /invoices/42 and /invoices/43 are the same page."""
+    path = urlparse(url or "").path.rstrip("/").lower()
+    return "/".join("{id}" if _ID_SEGMENT.match(part) else part for part in path.split("/"))
+
+
+def title_key(title: str) -> str:
+    """A bug title with case, punctuation and spacing removed, for an exact-but-forgiving comparison."""
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", (title or "").lower()).split())
 
 
 def _now() -> str:
@@ -202,6 +257,23 @@ class Store:
     def list_targets(self) -> list[dict]:
         return self._all("SELECT * FROM targets ORDER BY name COLLATE NOCASE")
 
+    def login_file(self, target: dict) -> Path | None:
+        """The target's saved login (cookies and storage from "Log in now"), if the file exists.
+
+        Older targets stored it as a RELATIVE path ("data/sessions/target-1.json"), which only means something from
+        the folder the server was started in. The MCP server that Claude Code starts runs somewhere else
+        (data/claude-cwd), so it looked in the wrong place and opened the browser logged out (run 116).
+        Login files always live in <data folder>/sessions, so that folder is tried as well.
+        """
+        stored = target.get("session_path")
+        if not stored:
+            return None
+        stored = Path(stored)
+        for candidate in (stored, self.path.parent / "sessions" / stored.name):
+            if candidate.is_file():
+                return candidate
+        return None
+
     def update_target(self, target_id: int, **fields) -> dict | None:
         if fields:
             with self._conn() as db:
@@ -224,7 +296,7 @@ class Store:
         return self._all("""
             SELECT c.*, t.name AS target_name,
                    (SELECT COUNT(*) FROM bugs b JOIN runs r ON r.id = b.run_id
-                     WHERE r.conversation_id = c.id AND b.source = 'agent') AS bug_count
+                     WHERE r.conversation_id = c.id AND b.source = 'agent' AND b.intended_id IS NULL) AS bug_count
               FROM conversations c JOIN targets t ON t.id = c.target_id
              ORDER BY c.updated_at DESC, c.id DESC""")
 
@@ -274,6 +346,14 @@ class Store:
     def list_runs(self, conversation_id: int) -> list[dict]:
         return self._all("SELECT * FROM runs WHERE conversation_id = ? ORDER BY id", (conversation_id,))
 
+    def recent_runs(self, limit: int = 10, conversation_id: int | None = None) -> list[dict]:
+        """The newest runs (for the MCP server's run list): across all chats, or only one chat's."""
+        limit = max(1, min(int(limit), 50))
+        if conversation_id is None:
+            return self._all("SELECT * FROM runs ORDER BY id DESC LIMIT ?", (limit,))
+        return self._all("SELECT * FROM runs WHERE conversation_id = ? ORDER BY id DESC LIMIT ?",
+                         (int(conversation_id), limit))
+
     def update_run(self, run_id: int, **fields) -> dict | None:
         if fields:
             with self._conn() as db:
@@ -291,11 +371,13 @@ class Store:
 
     def add_step(self, run_id: int, n: int, action: str, args: dict, result: str,
                  thought: str = "", screenshot: str | None = None, model_ms: int = 0, act_ms: int = 0,
-                 prompt_tokens: int = 0, retries: int = 0, retry_s: float = 0.0) -> dict:
+                 prompt_tokens: int = 0, retries: int = 0, retry_s: float = 0.0, label: str = "",
+                 repeat_warning: int = 0) -> dict:
         step = self._insert("steps", {"run_id": run_id, "n": n, "action": action, "args": json.dumps(args),
                                       "result": result, "thought": thought, "screenshot": screenshot,
                                       "model_ms": model_ms, "act_ms": act_ms, "prompt_tokens": prompt_tokens,
-                                      "retries": retries, "retry_s": retry_s, "created_at": _now()})
+                                      "retries": retries, "retry_s": retry_s, "label": label, "repeat_warning": repeat_warning,
+                                      "created_at": _now()})
         step["args"] = args
         return step
 
@@ -308,9 +390,14 @@ class Store:
     # ---------- bugs ----------
 
     def add_bug(self, run_id: int, bug: dict, source: str = "agent") -> dict:
-        """Save one bug as the agent reported it (the shape of report_bug / finish.bugs)."""
+        """Save one bug as the agent reported it (the shape of report_bug / finish.bugs).
+
+        A bug the agent reports that exactly matches something the tester marked intended on this site is still
+        saved, but tagged (`intended_id`), so the UI can file it away quietly and a real regression is never lost.
+        """
+        intended_id = self._match_intended(run_id, bug.get("title"), bug.get("url")) if source == "agent" else None
         row = self._insert("bugs", {
-            "run_id": run_id, "source": source,
+            "run_id": run_id, "source": source, "intended_id": intended_id,
             "severity": bug.get("severity") or "unrated",
             "title": bug.get("title") or "(untitled)",
             "steps_to_reproduce": json.dumps(bug.get("steps_to_reproduce") or []),
@@ -342,6 +429,71 @@ class Store:
         rank = {s: i for i, s in enumerate(SEVERITY_ORDER)}
         bugs.sort(key=lambda b: rank.get(b["severity"], len(rank)))  # stable: keeps id order within a severity
         return bugs
+
+    # ---------- intended behaviour (per site) ----------
+
+    def get_bug(self, bug_id: int) -> dict | None:
+        bug = self._one("SELECT b.*, r.conversation_id FROM bugs b JOIN runs r ON r.id = b.run_id WHERE b.id = ?",
+                        (bug_id,))
+        if bug:
+            bug["steps_to_reproduce"] = json.loads(bug["steps_to_reproduce"])
+        return bug
+
+    def _match_intended(self, run_id: int, title: str | None, url: str | None) -> int | None:
+        """The intended row this site already has for the same page and the same title, if any."""
+        key = (title_key(title or ""), url_path_key(url or ""))
+        with self._conn() as db:
+            rows = db.execute(
+                "SELECT i.id, i.title, i.url_path FROM intended i "
+                "JOIN conversations c ON c.target_id = i.target_id JOIN runs r ON r.conversation_id = c.id "
+                "WHERE r.id = ?", (run_id,)).fetchall()
+            for row in rows:
+                if (title_key(row["title"]), row["url_path"]) == key:
+                    db.execute("UPDATE intended SET last_matched_at = ? WHERE id = ?", (_now(), row["id"]))
+                    return row["id"]
+        return None
+
+    def mark_bug_intended(self, bug_id: int, note: str = "") -> dict | None:
+        """The tester says this bug is intended behaviour: remember it for the bug's whole site.
+
+        Marking again only updates the note. Returns the bug, or None if it does not exist.
+        """
+        with self._conn() as db:
+            bug = db.execute(
+                "SELECT b.*, c.target_id FROM bugs b JOIN runs r ON r.id = b.run_id "
+                "JOIN conversations c ON c.id = r.conversation_id WHERE b.id = ?", (bug_id,)).fetchone()
+            if bug is None:
+                return None
+            if bug["intended_id"] is not None:
+                db.execute("UPDATE intended SET note = ? WHERE id = ?", (note, bug["intended_id"]))
+            else:
+                cur = db.execute(
+                    "INSERT INTO intended (target_id, title, expected, actual, url_path, note, source_bug_id, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (bug["target_id"], bug["title"], bug["expected"], bug["actual"], url_path_key(bug["url"]),
+                     note, bug_id, _now()))
+                db.execute("UPDATE bugs SET intended_id = ? WHERE id = ?", (cur.lastrowid, bug_id))
+        return self.get_bug(bug_id)
+
+    def unmark_bug_intended(self, bug_id: int) -> dict | None:
+        """Take the mark back. The whole memory item goes, so bugs it had tagged show in the main list again."""
+        bug = self.get_bug(bug_id)
+        if bug and bug["intended_id"] is not None:
+            self.delete_intended(bug["intended_id"])
+            bug = self.get_bug(bug_id)
+        return bug
+
+    def list_intended(self, target_id: int) -> list[dict]:
+        """A site's intended items, the most recently useful first (what the agent is told, capped later)."""
+        return self._all("SELECT * FROM intended WHERE target_id = ? "
+                         "ORDER BY COALESCE(last_matched_at, created_at) DESC, id DESC", (target_id,))
+
+    def get_intended(self, intended_id: int) -> dict | None:
+        return self._one("SELECT * FROM intended WHERE id = ?", (intended_id,))
+
+    def delete_intended(self, intended_id: int) -> bool:
+        with self._conn() as db:   # bugs.intended_id is ON DELETE SET NULL, so tagged bugs are released
+            return db.execute("DELETE FROM intended WHERE id = ?", (intended_id,)).rowcount > 0
 
     def clear_bugs(self, conversation_id: int) -> int:
         """Delete every bug logged for this chat so the next run starts a clean report."""

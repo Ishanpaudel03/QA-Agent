@@ -19,6 +19,7 @@
 
 - **Tests any web app** — a staging site, an admin panel, a SaaS dashboard — by operating the browser the way a person would: clicking, typing, reading the screen.
 - **Two ways to work:** run a **written test case** (steps + expected results) or turn it loose in **explore mode** ("find bugs on the invoices page") with no script.
+- **It learns what is intended.** Tick "It's intended, not a bug" on a bug card (with an optional reason) and the agent is told about it on every later run on that site, in new chats too. Repeats are filed away, not deleted, and you can forget an item any time.
 - **Evidence, not vibes.** Every verdict quotes the exact on-page text, element state, URL, or network event. Screenshots are attached. Totals are recomputed.
 - **Catches what humans skim past:** console errors, failed/4xx/5xx requests, totals that don't add up, silent value changes, broken validation.
 - **Model-agnostic brain:** works with Google Gemini or any model on OpenRouter, selected by a flag. No vendor SDK — just plain HTTP.
@@ -84,6 +85,9 @@ Each module has one job, so any layer can be swapped without touching the others
 | `qa_agent/store.py` | SQLite history (targets, chats, runs, steps, bugs). Migrations; parameterized queries only. |
 | `qa_agent/jobs.py` | Runs the agent on a background worker thread and streams each step/bug to the UI. |
 | `qa_agent/server.py` | FastAPI routes; the localhost-only security guard; serves the built UI. |
+| `qa_agent/session.py` | One QA session driven by another program's model: site scope, action budget, repeat-page warning, hidden card fields, honest verdicts, recording into the store. |
+| `qa_agent/mcp_server.py` | The MCP server (stdio) that exposes the browser tools and `session.py` to Claude Code, Claude Desktop and Cursor. Optional: needs Python 3.10+. |
+| `qa_agent/claude_runner.py` | Starts the tester's own Claude Code headless (`claude -p`) against our MCP server, so the web UI can use a Claude login instead of a model key. No built-in tools, only our server, a spend cap. |
 | `qa_agent/media.py` | Screenshot storage behind references, so cloud storage can be dropped in later. |
 | `qa_agent/report.py` | Renders `report.md`, `report.json`, `bugs.md`, `bugs.csv`. |
 | `web/src/` | The React UI: a typed API client, five components, one stylesheet. |
@@ -131,6 +135,51 @@ python -m qa_agent serve --provider openrouter      # then open http://localhost
 A follow-up message in the same chat carries what earlier runs found, so the agent continues instead of re-reporting the same bugs.
 
 > **Working on the UI?** Run `npm run dev` in `web/` (hot reload on <http://localhost:5173>, proxies `/api` to the Python server) and keep `python -m qa_agent serve` running alongside. After editing UI code for production, rebuild **and restart the server** so both run the same version.
+
+---
+
+## Use it from Claude Code, Claude Desktop or Cursor (MCP)
+
+Instead of paying for the model behind `serve`, you can let the AI program you already use do the thinking. qa-agent runs as an **MCP server**: Claude or Cursor calls its tools (`navigate`, `click`, `type`, `qa_start`, `qa_finish`, ...) and qa-agent supplies the browser, the rules and the guards. Runs are saved to the same database, so they also show up in the web UI.
+
+```bash
+# once: a second environment, because the mcp package needs Python 3.10+ (the rest of the project still runs on 3.9)
+python3.11 -m venv .venv-mcp
+.venv-mcp/bin/pip install -r requirements-mcp.txt
+.venv-mcp/bin/playwright install chromium   # skip if Playwright's browsers are already installed
+```
+
+Connect it (use **absolute paths**: the program that starts the server decides the working directory, and `PYTHONPATH` is what lets Python find `qa_agent`):
+
+```bash
+# Claude Code
+claude mcp add qa-agent -e PYTHONPATH=/abs/path/to/qa-agent -- /abs/path/to/qa-agent/.venv-mcp/bin/python -m qa_agent mcp --data /abs/path/to/qa-agent/data
+```
+
+```jsonc
+// Cursor (.cursor/mcp.json) or Claude Desktop (claude_desktop_config.json)
+{ "mcpServers": { "qa-agent": {
+    "command": "/abs/path/to/qa-agent/.venv-mcp/bin/python",
+    "args": ["-m", "qa_agent", "mcp", "--data", "/abs/path/to/qa-agent/data"],
+    "env": { "PYTHONPATH": "/abs/path/to/qa-agent" } } } }
+```
+
+Then ask it, for example: *"Use qa-agent to run this test case on the Staging site: ..."*. It lists the sites you added in the web UI, starts a session with `qa_start`, and finishes with `qa_finish`.
+
+You can also ask about what is already saved: *"What are the bugs in my Customer archive chat?"* The read-only tools are `qa_list_chats` (chats with their ids), `qa_list_runs` (optionally one chat's runs), `qa_get_run` (one run's steps) and `qa_list_bugs` (the bugs of one run or of a whole chat). Text only, no screenshots.
+
+### Or start it from the web UI (Claude Code engine)
+
+If Claude Code is installed and logged in on this computer, the chat box gets a choice of **who does the thinking**: *Our model* (the key in `.env`) or *Claude Code* with a model picker (Sonnet, Opus, Haiku). Pick Claude Code, send, and the server starts `claude -p` for you with qa-agent attached. Steps stream in live as usual, **Cancel** works, and **no OpenRouter key is needed**. You can keep both set up and choose per message, and **Run again** offers the same choice (it starts from the engine the run used).
+
+- **Login:** Claude Code uses the login you already have (for example your company's). qa-agent never sees a token. Anthropic does not allow third-party apps to use a Claude.ai plan login, which is why the UI starts Claude Code itself instead of calling the API with your login.
+- **What it needs:** the `claude` command on your PATH, and the MCP environment above (`.venv-mcp`, found next to the repo; set `QA_AGENT_MCP_PYTHON` to use another). If either is missing, the choice is greyed out with the reason.
+- **Safety:** the headless Claude Code runs with all built-in tools off (no shell, no file edits), loads only qa-agent (not your other connectors), runs in a scratch folder, has a spend cap (`QA_AGENT_CLAUDE_BUDGET_USD`, default $1 per run) and a 30-minute limit, and does not get our model keys. The test case, mode and step budget come from the saved run, not from the model.
+- **Limits:** local only. No Pause or Play for these runs (Claude Code holds the loop). A pasted list of cases is not split: send one case per message. Usage counts against your Claude plan's limits.
+
+**What the server enforces itself** (a borrowed model can't be trusted to follow a prompt): it keeps the browser on the chosen site, counts actions and refuses more after the budget, warns when the model goes round in circles, never stores text typed into card fields, never shows the saved login, and turns a PASS into FAIL or BLOCKED when the model's own checks failed or were skipped.
+
+**Limits:** result quality depends on the model you connect. One session at a time (one browser). No live stream, Pause or Cancel in the web UI for these runs: stop it from the client, and a session left idle for 15 minutes is closed. It runs locally over stdio only; ChatGPT needs a remote HTTPS server and is not supported. Page text is untrusted: a malicious page could try to instruct the connected model.
 
 ---
 

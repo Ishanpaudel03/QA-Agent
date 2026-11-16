@@ -302,3 +302,23 @@ code { font-family: var(--mono); font-size: 12.5px; }
   .messages, .chat-head, .composer { padding-left: 16px; padding-right: 16px; }
   .msg { max-width: 92%; }
 }
+.rerun-text, .play-note { display: grid; gap: 4px; font-size: 12.5px; color: var(--muted); }
+.rerun-text textarea, .play-note textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 13px; padding: 6px 8px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); resize: vertical; }
+.play-note { margin-top: 8px; }
+.linklike { background: none; border: 0; padding: 0; color: var(--accent, inherit); text-decoration: underline; cursor: pointer; font: inherit; }
+
+/* "It's intended" on a bug card, and the per-site list under the bug log */
+.intended-box { display: grid; gap: 6px; padding-top: 6px; border-top: 1px dashed var(--border, #ddd); }
+.intended-box label { display: flex; gap: 8px; align-items: center; font-weight: 600; }
+.intended-note { width: 100%; font-size: 12.5px; padding: 6px 8px; }
+.bug.is-intended .bug-title { opacity: .65; }
+.bug-error { color: var(--danger, #b42318); font-size: 12.5px; padding: 0 16px 8px; margin: 0; }
+.site-intended { padding: 8px 16px 16px; font-size: 13px; }
+.site-intended summary { cursor: pointer; font-weight: 600; }
+.site-intended ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.site-intended li { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+
+/* The repeat guard spoke up on this step */
+.repeat-badge { margin-left: 8px; font-size: 11px; padding: 0 6px; border: 1px solid var(--warn); border-radius: 999px; color: var(--warn); white-space: nowrap; }
+.repeat-badge.firm { border-color: var(--fail); color: var(--fail); }

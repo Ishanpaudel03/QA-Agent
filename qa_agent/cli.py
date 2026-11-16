@@ -7,6 +7,7 @@
     python -m qa_agent login https://staging.example.com/login     # log in by hand once
     python -m qa_agent explore https://staging.example.com --goal "checkout"
     python -m qa_agent serve                      # web UI on http://localhost:8000
+    python -m qa_agent mcp --data /abs/path/data   # let Claude Code / Cursor drive the browser (needs requirements-mcp.txt)
 """
 
 from __future__ import annotations
@@ -80,6 +81,12 @@ def _parse(argv):
     serve.add_argument("--data", type=Path, default=Path("data"),
                        help="where chats, runs and screenshots are kept (default: data/)")
     _add_agent_options(serve, default_steps=40)
+
+    mcp = sub.add_parser("mcp", help="MCP server over stdio: another AI program (Claude, Cursor) drives the browser")
+    mcp.add_argument("--data", type=Path, default=Path("data"),
+                     help="the same folder `serve` uses, so runs show in the web UI. Give an ABSOLUTE path: "
+                          "the program that starts this server decides the working directory")
+    mcp.add_argument("--headed", action="store_true", help="show the browser window during sessions")
     return p.parse_args(argv)
 
 
@@ -106,6 +113,16 @@ def main(argv=None) -> int:
         from .server import serve  # imported here so `run` doesn't need FastAPI installed
 
         serve(args.data, args.provider, args.model, args.max_steps, headed=args.headed, port=args.port)
+        return 0
+
+    if args.command == "mcp":
+        try:
+            from .mcp_server import serve_stdio  # needs the optional `mcp` package (Python 3.10+)
+        except ImportError as e:
+            print(f"error: the mcp package is missing or too old for this Python ({sys.version.split()[0]}): {e}\n"
+                  "Use Python 3.10+ and `pip install -r requirements-mcp.txt`.", file=sys.stderr)
+            return 2
+        serve_stdio(args.data, headed=args.headed)
         return 0
 
     try:

@@ -4,6 +4,292 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-16] A stronger repeat guard, and a record of when it fires
+
+**What we built:** The repeat guard (both engines) now has two checks, and either one counts: the same action on an identical-looking page (as before), or the same action on the same control (by its label) that ended on exactly the same page as last time. It warns from the 3rd repeat and, from the 5th, sends a firmer "STOP repeating" message that names the controls it keeps cycling through and tells it to move to the next test step or finish. Each step now records `repeat_warning` (0, 1 or 2; migration 11), and the run card shows a small badge.
+
+**Why:** Run 134 spent about 40 of its 98 steps cycling five menus (Tax breakdown 10 times, More actions 7, Finance 7, Escape 12) and the guard apparently never caught it: other menus were opened in between, so the page before an action was rarely byte-identical. The outcome check catches that, because opening the same menu shows the same popup each time. We also could not tell whether the guard had fired at all, because the warning was never stored.
+
+**Alternatives considered:**
+- Refusing the action after many repeats: stops loops for sure, but could block a menu the agent genuinely needs to open again later. The user chose warnings only.
+- Counting by control label on the same URL regardless of the result: flags legitimate repeats such as adding many products with one "Add" button.
+
+**Trade-offs / limitations:** Still a nudge; the model may ignore it, and now we can measure that. A control whose popup shows something that changes (a clock, a counter) is not caught. Quick typing steps have no page after them, so only the "before" check applies to them. The firm message lists controls repeated in the last 15 actions, which can include a harmless one.
+
+**Key terms:** *Outcome check*: comparing the page an action ended on with the page the same action ended on last time.
+
+**Files touched:** `qa_agent/agent.py`, `qa_agent/session.py`, `qa_agent/jobs.py`, `qa_agent/store.py` (migration 11), `web/src/api.ts`, `web/src/components/RunCard.tsx`, `web/src/styles.css`, `tests/test_agent.py`, `tests/test_session.py`, `tests/test_store.py`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`, `CLAUDE.md`
+
+**Interview line:** My first loop check missed a run that cycled through several menus, so I added a second check on the outcome (same action, same result) and started recording every firing, so its effect can be measured instead of assumed.
+
+---
+
+## [2026-11-16] One snapshot size for both engines (80 elements, 1,500 characters)
+
+**What we built:** The smaller page snapshot (at most 80 interactive elements and 1,500 characters of page text) now applies to our own loop (DeepSeek and the other OpenRouter models) as well as to Claude Code. It is one setting, `browser.MAX_ELEMENTS` / `MAX_TEXT_CHARS`; the separate Claude-only constants in `session.py` are gone. The standing rule, now in `CLAUDE.md`: every behaviour change applies to both engines unless it is impossible.
+
+**Why:** The first version (2026-11-14) limited only Claude Code, so a DeepSeek run such as 133 got no benefit and the two engines behaved differently for no good reason. Our loop already trims old snapshots, but each new one was still about 4k tokens, and a full snapshot is sent on every step. One shared number also cannot drift apart again.
+
+**Alternatives considered:**
+- Keep two numbers (smaller for Claude Code, larger for our loop): more code, and a difference nobody asked for.
+- Add the same limits to `agent.py` separately: two places to change next time.
+
+**Trade-offs / limitations:** A long page is cut sooner for DeepSeek too, so it may need an extra scroll or miss an element on a very dense page (the snapshot says when it is cut). DeepSeek was tuned with the old limits, so its pass/fail results may move; the saving is not measured yet and should be compared on a rerun of a long case (for example the invoice test). Remaining differences, by design of the engines: history trimming and quick-type batching exist only in our loop; our loop has no per-run cost figure (token counts only); Claude Code runs get no earlier-chat summaries.
+
+**Key terms:** *Shared constant*: one value that two code paths both read, so they cannot disagree.
+
+**Files touched:** `qa_agent/browser.py`, `qa_agent/session.py`, `tests/test_agent.py`, `tests/test_session.py`, `tests/test_element_cap.py`, `CLAUDE.md`, `docs/DECISIONS.md`
+
+**Interview line:** A limit I had applied to one engine only belonged in the shared browser layer, so I moved it there and made "both engines" a standing rule instead of fixing it case by case.
+
+---
+
+## [2026-11-16] A repeat guard: tell the agent when it does the same thing on the same page again
+
+**What we built:** A `RepeatGuard` (in `agent.py`, used by both our own loop and the Claude Code session) that remembers, for each action, what the page looked like just before it. From the 3rd identical action on an identical-looking page, the tool result adds: "You have now done this exact action (click button "More actions") 3 times on a page that looked exactly the same each time... try a different way, or finish and say what blocked you." Each step also saves a `label` (`button "More actions"`), shown in the run card.
+
+**Why:** Run 130 (DeepSeek) spent about 50 of its 86 steps reopening the same menus and pressing Escape 10 times. The existing guard (`REPEAT_VISITS`) only noticed arriving at the same page URL, and these repeats happen inside one page, so it never fired. The step log held only an element id, which is renumbered on every page, so the repeats could not even be read back afterwards.
+
+**Alternatives considered:**
+- Count repeats by (page path, action, element label), as first planned: it would falsely warn on legitimate repeats, for example clicking the same "Add" button to put 11 products on a quote (run 126). The page differs each time there (the quote changes), the label does not.
+- A hard stop after N repeats: a stuck model would end, but a legitimate repetition would be cut off too. A nudge costs little and can be ignored when it is wrong.
+- Capping Escape presses separately: not needed; Escape is just another action on the same page state.
+
+**Trade-offs / limitations:** It is a nudge, not a stop; a model can still ignore it (we have not yet measured how often DeepSeek or Claude obey). A loop that never returns to a byte-identical page (a clock or counter on screen, a random banner) is not caught. Several visits to the same state can be legitimate (re-checking a total after each change), in which case the message is a mild false alarm. The guard counts only what the model saw as its page, so a long `quick` batch of typing counts against the page shown before the batch. We have not replayed run 130 against it: its observations were not stored, which is the reason for the label column.
+
+**Key terms:** *Page state key*: a short fingerprint (hash) of the page text the model last saw, minus the one-off events section. *Hash*: a fixed-size fingerprint of some text; same text, same fingerprint.
+
+**Files touched:** `qa_agent/agent.py`, `qa_agent/browser.py`, `qa_agent/session.py`, `qa_agent/jobs.py`, `qa_agent/store.py` (migration 10), `web/src/api.ts`, `web/src/components/RunCard.tsx`, `tests/test_agent.py`, `tests/test_session.py`, `tests/test_store.py`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`, `CLAUDE.md`
+
+**Interview line:** A URL-based loop check missed a run that wandered inside one page, so I keyed the check on "same action on an identical-looking page", which catches real loops without flagging legitimate repeats like adding eleven products.
+
+---
+
+## [2026-11-16] "It's intended": the agent remembers what you marked, per site
+
+**What we built:** Each agent-reported bug card has an "It's intended, not a bug" checkbox with an optional "why". Ticking it saves an item for the bug's whole site (a new `intended` table, migration 9). From then on every run on that site (our own loop and the Claude Code engine) is told the list in a `<known_intended_behaviour>` block (newest first, at most 30 items), and a bug the agent still reports with the same title on the same page is saved but tagged and filed away instead of listed. Unticking forgets the item. A "Intended on this site" list under the bug log shows and removes items, even after the chat's bug log was cleared.
+
+**Why:** Some reported bugs are really intended behaviour, and the agent had no way to learn that. Its only memory was the earlier bugs of the same chat (and nothing at all on the Claude Code path), so a new chat a year later would report the same thing again. The memory belongs to the site, not the chat, because the site is what stays the same.
+
+**Alternatives considered:**
+- Per chat only: simplest, but a new chat starts from zero, which is the problem we were solving.
+- Silently dropping matching bugs: a wrong "intended" mark could then hide a real regression forever. We keep the bug, tag it, and hide it only from the main list.
+- Fuzzy or AI matching of "same bug": more catches, but a wrong match hides a real bug. The backstop is exact (title ignoring case and punctuation, page ignoring ids and query), and the agent reading the list is the main mechanism.
+- A vector database or embeddings for memory: a new dependency for a list of 30 lines. Not needed yet.
+
+**Trade-offs / limitations:** The agent reads the list, so it is a strong hint, not a guarantee. The exact-match backstop catches only repeats with the same title, and models word titles differently, so it will often not fire. A wrong mark still hides future bugs from the main list (they stay behind the "include intended" toggle). Memory is shared by everyone who tests that site. Items are never expired: a behaviour can change when the app changes, so old items should be reviewed. Past the 30-item cap the oldest unused items are not sent. Text from earlier bug reports came partly from web pages, so it is cut to 200 characters per field and stripped of angle brackets before it goes into the prompt, but this lowers the prompt-injection risk, it does not remove it. The UI was type-checked and built but not clicked through in a browser.
+
+**Key terms:** *Per-site (target) memory*: kept against the site, so it outlives any chat. *Backstop*: the cheap exact check on save that tags repeats even if the agent ignored the list. *Prompt injection*: text on a page trying to give the model instructions.
+
+**Files touched:** `qa_agent/store.py`, `qa_agent/jobs.py`, `qa_agent/session.py`, `qa_agent/server.py`, `web/src/api.ts`, `web/src/App.tsx`, `web/src/components/BugPanel.tsx`, `web/src/styles.css`, `tests/test_store.py`, `tests/test_server.py`, `tests/test_session.py`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`, `README.md`, `CLAUDE.md`
+
+**Interview line:** The agent's only memory was one chat's history, so I added a per-site "intended" list that is fed to every run on the site, with a cautious exact-match backstop that tags repeats instead of deleting them, so a wrong mark can't hide a real regression for good.
+
+---
+
+## [2026-11-14] Smaller page snapshots for Claude Code runs, and the real cost of each run saved
+
+**What we built:** (1) Two limits for the Claude Code engine only: the page snapshot returned after each action now holds at most 80 interactive elements and 1,500 characters of page text (our own loop keeps 150 and 4,000). (2) Each Claude Code run now stores `cost_usd`, `num_turns`, `cache_read` and `cache_created` next to the existing token counts (migration 8).
+
+**Why:** DeepSeek runs were made cheaper by trimming old page snapshots out of the conversation before every model call. With Claude Code we do not own the conversation, so we cannot trim: every snapshot we return stays in its context for the rest of the run and is paid for again on each later turn (cheaply, because of prompt caching, but it still counts toward usage). The only lever on our side is to return less in the first place. The new columns are there because the old `input_tokens` figure adds cache reads to fresh input, which overstates the bill, and there was no way to prove a saving.
+
+**Alternatives considered:**
+- Lower the limits for every engine: our own loop already trims history, and DeepSeek works well with the larger snapshot; changing it would risk the results we already tuned.
+- Send only what changed since the last snapshot: bigger saving, but more code and more ways to hide something the tester needs. Kept as a later step, to be decided from the measured numbers.
+- Lower the model's effort, or use Haiku: may cost accuracy, so it should be an option the user chooses, not a silent default.
+
+**Trade-offs / limitations:** A long page is cut sooner, so the tester may need an extra scroll to reach an element (the snapshot says when it is cut). We have not yet run the same case before and after through the real Claude Code engine, so the size of the saving is not measured yet; the new columns are how we will measure it. Older runs show zeros in the new columns.
+
+**Key terms:** *Prompt cache*: the model provider remembers the start of a conversation, so re-reading it costs less than reading it fresh. *Context*: everything the model re-reads on each turn.
+
+**Files touched:** `qa_agent/browser.py`, `qa_agent/session.py`, `qa_agent/jobs.py`, `qa_agent/store.py`, `tests/test_session.py`, `tests/test_claude_engine.py`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`
+
+**Interview line:** When I could not trim the model's history on one engine, I cut the size of each tool result at the source and added per-run cost columns so the saving can be measured, not assumed.
+
+---
+
+## [2026-11-14] The MCP server can list chats and a whole chat's bugs
+
+**What we built:** Three small read-only additions to the MCP server: `qa_list_chats` (chat id, title, site, how many bugs the agent logged), `qa_list_bugs` now takes either `run_id` or `chat_id` (exactly one), and `qa_list_runs` shows each run's `chat_id` and can be limited to one chat with `chat_id`. Bug rows already carried `source` (`agent` or `auto`), so a client can tell the model's own reports from console errors the browser noticed.
+
+**Why:** In the web UI bugs are grouped by chat, but the MCP tools only knew runs. Asked "what are the bugs in my Customer archive chat?", a connected Claude could not see chats at all, could not tell which runs belonged to one, and could not reach runs older than the newest 50. It would have guessed from run summaries.
+
+**Alternatives considered:**
+- One big `qa_get_chat` tool returning runs and bugs together: large answers cost the client's tokens even when it only wants the bug list.
+- Matching chats by title inside `qa_list_bugs`: titles are not unique, and a wrong match would silently show another chat's bugs. The id from `qa_list_chats` is exact.
+
+**Trade-offs / limitations:** Text only, no screenshots (links never leave the server). A chat with many bugs is a long answer the client has to summarise. The database already had the queries (`Store.list_conversations`, `Store.list_bugs(conversation_id=...)`); only `recent_runs` gained a filter. No migration.
+
+**Key terms:** *Read-only tool*: it only reads the database, so a model that was tricked by a web page cannot change or delete anything through it.
+
+**Files touched:** `qa_agent/mcp_server.py`, `qa_agent/store.py`, `tests/test_mcp_server.py`, `README.md`, `docs/DECISIONS.md`
+
+**Interview line:** The model could only see runs while the UI organises work by chat, so I exposed chats as ids and made the bug tool take exactly one of run or chat, so a question about "this chat" is answered from exact data, not guessed.
+
+---
+
+## [2026-11-13] "Run again" can choose the engine: our model or Claude Code (with a model)
+
+**What we built:** The "Run again" form now has the same "Our model | Claude Code" choice and Claude model dropdown as the chat box. It starts from the engine and Claude model the repeated run used (read from the run's `model` label), warns and disables Start when that engine is not usable here, and sends the choice explicitly to the rerun route. The picker, the "not available" warning and the fallback rule moved into shared code (`engines.ts`, `EnginePicker.tsx`) that the chat box now uses too.
+
+**Why:** After the Claude Code engine arrived, repeating a case on a different engine (our model after a Claude run, Haiku after a Sonnet run) meant retyping it in the chat box. The server already accepted `engine` and `claude_model` on rerun; only the form lacked the control.
+
+**Alternatives considered:**
+- Copy the controls into the rerun form: two copies of the fallback rule and warning text would drift apart.
+- Default the form to the chat box's remembered engine: a rerun should repeat how the run was made unless the tester changes it, which is also what the server does when the fields are omitted.
+
+**Trade-offs / limitations:** No frontend test framework exists (adding one is a new dependency), so the form is checked by the typecheck and by hand; the server side has tests for switching either way and for a refusal when Claude Code is unavailable. For Claude Code the form says a text with several cases is not split.
+
+**Key terms:** *Engine*: who does the thinking in a run (our model or Claude Code).
+
+**Files touched:** `web/src/engines.ts`, `web/src/components/EnginePicker.tsx`, `web/src/components/ChatView.tsx`, `web/src/components/RunCard.tsx`, `web/src/api.ts`, `tests/test_claude_engine.py`, `docs/DECISIONS.md`
+
+**Interview line:** I extracted the engine choice into one shared component so the chat box and "Run again" cannot disagree about which engines are usable, and the form defaults to how the original run was made.
+
+---
+
+## [2026-11-12] Fix: a Claude Code run opened the browser logged out because the saved login path was relative
+
+**What we built:** `Store.login_file(target)` finds a site's saved login (the "Log in now" file) even when the stored path is relative to a folder other than the current one, by also trying `<data folder>/sessions/<file name>`. The session, the run manager and the MCP site list all use it. New logins are now stored as absolute paths (`serve` makes the sessions folder absolute).
+
+**Why:** Run 116 (a rerun of 115 with Claude Code Haiku) opened a visible browser at the login page and ended BLOCKED with 0 steps ("needs a logged-in reseller session") although the login had been saved. The target stored `data/sessions/target-1.json`, relative to where the web server was started. The MCP server started by Claude Code runs in `data/claude-cwd`, where that path does not exist, so no login was loaded. It is the same kind of bug as run 115's config path, and it was invisible on the demo shop because that site needs no login.
+
+**Alternatives considered:**
+- Migrate every stored path to absolute in the database: rewrites user data for a problem the resolver already covers; the resolver also protects databases copied to another machine.
+- Start Claude Code in the server's folder so relative paths keep working: it would load project files and `CLAUDE.md`, which the scratch folder exists to prevent.
+- Only fix the MCP side: the run manager had the same assumption, so one shared method is simpler and cannot drift.
+
+**Trade-offs / limitations:** The fallback assumes login files live in `<data>/sessions`, which is true for every login the app has saved. A login file moved elsewhere by hand and stored with a relative path would not be found from another folder.
+
+**Key terms:** *Working directory*: the folder a relative path is resolved from; a child process may start with a different one.
+
+**Files touched:** `qa_agent/store.py`, `qa_agent/session.py`, `qa_agent/jobs.py`, `qa_agent/mcp_server.py`, `qa_agent/server.py`, `tests/test_store.py`, `tests/test_session.py`, `docs/DECISIONS.md`
+
+**Interview line:** A relative path saved by one process meant nothing to a child started in another folder, and the demo site hid it because it needs no login; I centralised path resolution in the store and tested it from a different working directory.
+
+---
+
+## [2026-11-12] Fix: a Claude Code run failed with "MCP config file not found" when the server used a relative data folder
+
+**What we built:** `ClaudeRunner` now makes its data folder absolute when it is created. Run 115 (the first Claude Code run from the UI on a real site) failed at once with `.../data/claude-cwd/data/claude-cwd/run-115-mcp.json` not found.
+
+**Why:** The server's default is `--data data` (relative). The runner wrote the MCP config under `data/claude-cwd/` and passed Claude Code that relative path, but started Claude Code with that same folder as its working directory, so the path was resolved a second time from there. My tests and my first end-to-end run all used absolute folders, so none of them could see it.
+
+**Alternatives considered:**
+- Resolve only the config path: fixes this one file, but the same trap would return for any other path handed to the child. Making the whole data folder absolute once removes the class of bug.
+- Start Claude Code in the server's own working folder: it would then pick up project files and `CLAUDE.md`, which the scratch folder exists to prevent.
+
+**Trade-offs / limitations:** None noticed; the folder is resolved once, when the runner is created, so it does not follow a later `chdir` (nothing in the server does one).
+
+**Key terms:** *Working directory (cwd)*: the folder a relative path is resolved from. A child process can have a different one from its parent.
+
+**Files touched:** `qa_agent/claude_runner.py`, `tests/test_claude_runner.py`, `docs/DECISIONS.md`
+
+**Interview line:** A relative path handed to a child process that runs in a different folder gets resolved twice; I now make paths absolute before crossing a process boundary, and the regression test runs the fake Claude from a different folder than the server.
+
+---
+
+## [2026-11-12] Start Claude Code from the web UI, so a tester can run with their own Claude login instead of a model key
+
+**What we built:** An *engine* choice per message in the chat box: our model (the server's key, as before) or the tester's own Claude Code with a model picker. For Claude Code the server creates the run, starts `claude -p ... --mcp-config <qa-agent> --strict-mcp-config --tools ""` as a child process, and Claude Code starts our MCP server, which records into that same run (`QA_AGENT_RUN_ID`). The run manager copies new steps and bugs to the live feed, so the existing UI streaming works unchanged. New: `qa_agent/claude_runner.py`; changes in `jobs.py`, `session.py`, `mcp_server.py`, `server.py`, and the chat box.
+
+**Why:** The OpenRouter key costs money, and a tester often has a Claude login through their company or plan. A real unattended run (spike, 2026-11-12) showed `claude -p` works headless, that `--tools ""` really leaves only our browser tools (a request to run `echo` was answered with "I have no tool that can"), and what its output looks like.
+
+**Alternatives considered:**
+- "Log in with Claude" inside our app and call the API with that login: Anthropic does not allow third-party apps, including Agent SDK apps, to use a Claude.ai plan login. Claude Code itself may, so we start Claude Code instead of borrowing its token.
+- Our own loop calling the Anthropic API with a pasted API key: the full harness (Pause, Play with a note) would work, but it needs a new provider adapter (Anthropic's OpenAI-compatible endpoint is documented as not for production), and the tester pays per token. A good later step for a product.
+- A new `engine` column on `runs`: not needed. The existing `model` label (`claude-code:sonnet`) says which engine ran it, so there is no migration.
+- Split pasted lists of cases for Claude Code too: splitting is a call to our model, which this engine exists to avoid. One case per message for now.
+
+**Trade-offs / limitations:** Local only: it needs Claude Code installed and logged in on that machine. No Pause or Play (Claude Code holds the loop). The model is only as careful as the model; the session still enforces site scope, budget and honest verdicts. Usage counts against the tester's plan; the budget flag is a ceiling, and the real cost on a subscription is its limits. The run is marked done by the session while Claude Code may still be writing its last answer, so the token counts arrive a moment after the status. The headless Claude Code reads untrusted web pages, so the safety flags matter: no built-in tools, only our MCP server, no permission prompts to approve, our model keys removed from its environment, a scratch working folder, a model name checked against a strict pattern and passed as one argument.
+
+**Key terms:** *Headless*: Claude Code run without its interactive screen (`-p`), for another program to drive. *Stream-json*: its output as one JSON event per line. *Process group*: the process plus everything it started; Cancel stops the whole group so no Chrome is left behind.
+
+**Files touched:** `qa_agent/claude_runner.py`, `qa_agent/jobs.py`, `qa_agent/session.py`, `qa_agent/mcp_server.py`, `qa_agent/server.py`, `web/src/api.ts`, `web/src/App.tsx`, `web/src/components/ChatView.tsx`, `web/src/components/RunCard.tsx`, `tests/test_claude_runner.py`, `tests/test_claude_engine.py`, `tests/test_session.py`, `tests/test_mcp_server.py`, `README.md`, `CLAUDE.md`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`
+
+**Interview line:** Anthropic does not let third-party apps use a user's Claude login, so instead of borrowing it my UI starts the user's own Claude Code as a locked-down child process (no shell, only my tools, a spend cap) and watches the run through the database it writes to.
+
+---
+
+## [2026-11-12] A local MCP server, so Claude or Cursor can drive the browser with their own model
+
+**What we built:** `python -m qa_agent mcp` starts an MCP server over stdio. The connected AI program (Claude Code, Claude Desktop, Cursor) does the thinking and calls our browser tools; `qa_agent/session.py` keeps the guards and records the run, so it shows in the web UI. `qa_agent/mcp_server.py` is a thin protocol layer on top.
+
+**Why:** The brain was always the OpenRouter model, paid by whoever runs the project. Many testers already have a Claude or Cursor subscription. Exposing the hands (`Browser`) and the rules as MCP tools lets them use that model, and makes qa-agent a tool other agents can drive, not only a standalone program.
+
+**Alternatives considered:**
+- Expose only `run_test_case` / `explore` as tools (keep our own loop): easy and keeps all our prompt work, but it still calls our own OpenRouter key, so it does not use their model. Using theirs would need MCP *sampling*, which few clients support (VS Code Copilot yes; Claude Desktop and Cursor still tracking it).
+- A remote HTTPS server so ChatGPT can connect: ChatGPT only accepts remote servers with OAuth. That means hosting, and a browser logged in to staging reachable from outside, which clashes with the `local_only` guard. Left for later.
+- Write the MCP protocol by hand to stay on Python 3.9: more code to keep correct while the spec changes; rejected.
+- Move the whole project to Python 3.10+: raises the minimum version for every user; rejected.
+
+**Trade-offs / limitations:** The client owns the loop, so everything `run_case()` does for us (site scope, budget, repeat-page warning, card privacy, PASS checking) had to be repeated in `session.py`; the two now partly duplicate each other (shared helpers and constants keep them close, unifying them is later work). Result quality depends on the client's model. No live stream, Pause or Cancel for these runs. One session at a time. The `mcp` package needs Python 3.10+, so it is an optional extra (`requirements-mcp.txt`, a second venv) and the core stays on 3.9; it is pinned to the 1.x line this code was written for. Page text flows into the client's model, so a hostile page could try prompt injection, as it already could with our own loop.
+
+**Key terms:** *MCP (Model Context Protocol)*: a standard for an AI program to call tools in another program. *Stdio transport*: the client starts the server as a child process and talks over stdin/stdout, so no network port is opened. *Harness*: the code around a model that makes it an agent (loop, tools, context trimming, budget, checks). Here the client brings its harness and we guard the edges.
+
+**Files touched:** `qa_agent/session.py`, `qa_agent/mcp_server.py`, `qa_agent/cli.py`, `qa_agent/store.py` (`recent_runs`), `web/src/components/ChatView.tsx` (the no-key warning now points to Claude/Cursor), `requirements-mcp.txt`, `tests/test_session.py`, `tests/test_mcp_server.py`, `README.md`, `CLAUDE.md`, `.gitignore`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`
+
+**Interview line:** I turned my agent into an MCP server: the user's own Claude or Cursor supplies the model, and my server keeps the guardrails (site scope, budget, honest verdicts) that matter more when you no longer control the loop.
+## [2026-11-04] Edit the text of a run before running it again
+
+**What we built:** The "Run again" panel now shows the run's text in an editable box. Pressing Start runs the edited text as a new run linked to the original (`rerun_of`); the original keeps its own text, and the chat line says "(text edited)". "Undo my changes" restores the stored text. The server takes an optional `text` in `POST /api/runs/{id}/rerun` (same 12-case limit, same splitting, at most 20000 characters; empty or unchanged means the stored text).
+
+**Why:** After a run went wrong because the case lacked a detail (where the payment is made, which card to use), the only way to fix it was to paste the whole case again. Editing in place keeps the link between the runs and avoids copy mistakes.
+
+**Alternatives considered:**
+- A separate "Edit and run" button with a full-size editor: more room for long cases but one more control to learn; the existing panel already has mode, browser and steps.
+- Overwrite the original run's text: loses what the first run actually tested.
+
+**Trade-offs / limitations:** The box shows the stored text including the `Case N of M:` header and the shared intro that the splitter added; keep the header line so the text is not split again. Long cases are edited in a small box (it can be resized).
+
+**Key terms:** *Re-run link (`rerun_of`)*: the new run points to the run it repeats.
+
+**Files touched:** `qa_agent/server.py`, `web/src/api.ts`, `web/src/components/RunCard.tsx`, `web/src/styles.css`, `tests/test_server.py`, `docs/DECISIONS.md`
+
+**Interview line:** Re-running a test with a small fix no longer means pasting it again: the run's text is editable in place, and the new run stays linked to the one it came from.
+
+---
+
+## [2026-11-04] A note when pressing Play, so the agent knows what you did while it was paused
+
+**What we built:** While a run is paused, a note box appears under the run. Whatever you type is sent with Play (at most 2000 characters), added to the message the agent gets when it resumes ("The tester says: ... Follow this first."), and recorded in the chat ("▶ Resumed run #N with your note: ..."). Play with no note works as before.
+
+**Why:** In run 106 the tester paused, opened the quote's share page and resumed. The agent saw the new page but had no idea why it was there, hit a disabled payment tile and walked back to the reseller portal. A resume message that only says "the page may have changed" leaves the agent to guess.
+
+**Alternatives considered:**
+- A tool the agent calls to pause itself and ask for help: also useful, but a bigger change with more prompt rules; deferred.
+- Put the instruction in the test case: right for known needs, but the tester often learns what is missing only while watching.
+
+**Trade-offs / limitations:** The note is read once, so it only affects the next model call's context window until older messages are trimmed. The agent can still ignore it. Only a visible (headed) run has a window to do things in, but the note works for any paused run.
+
+**Key terms:** *Resume note*: the message the agent gets when a paused run continues, now with the tester's own words.
+
+**Files touched:** `qa_agent/agent.py`, `qa_agent/jobs.py`, `qa_agent/server.py`, `web/src/api.ts`, `web/src/components/RunCard.tsx`, `web/src/styles.css`, `tests/test_agent.py`, `tests/test_server.py`, `docs/DECISIONS.md`
+
+**Interview line:** When a human takes over a run for a moment, the agent now gets the human's own explanation on resume instead of having to guess what changed.
+
+---
+
+## [2026-11-04] Say why a click is blocked: switched-off elements and open menus
+
+**What we built:** When a click or hover fails because something "covers" the element, the browser layer now checks whether the element itself has `pointer-events: none`. If so, the error says the element is switched off and that the page probably needs something else first ("look for a message such as 'complete ... before ...'"). When the blocker is the page itself (`<html>` or `<body>`), the error says a menu or dialog is open and to choose an item or press Escape. Other blockers (a real overlay) keep the old message.
+
+**Why:** In run 106 the payment tile was greyed out because the page said "Please complete the shipping information before paying". Because the tile ignores clicks, the click lands on the parent behind it, so Playwright named an unrelated `<div class="space-y-4">` as the "cover". The agent tried scrolling and clicking again for 10 steps, then left the page. Across today's runs, 10 of 29 errors named `<html>`, which means an open menu or dialog.
+
+**Alternatives considered:**
+- Scroll the element to the middle of the window and retry (for sticky headers): I first planned this, then tested simple sticky and fixed headers and Playwright's own click already handled them, so there was no failure to fix and I did not add it.
+- Force the click (`force=True`): would click the wrong thing and report success.
+
+**Trade-offs / limitations:** The diagnosis is a hint to the model, not a fix: it still has to do the missing step. A page that greys out a section in another way (a covering `div`, a `disabled` attribute) keeps its old message. Sticky bars that really hide a target are not handled yet; if they show up in the run data they need a real example to test with.
+
+**Key terms:** *`pointer-events: none`*: a style that makes an element ignore the mouse, so clicks pass through to whatever is behind it.
+
+**Files touched:** `qa_agent/browser.py`, `tests/test_browser_errors.py`, `docs/DECISIONS.md`
+
+**Interview line:** The agent kept being told an unrelated div "covered" a greyed-out button, so the error now says the button is switched off and that something else must be done first.
+
+---
+
 ## [2026-11-03] Stop the agent touring admin pages: resume note, repeated-page warning, scope rule
 
 **What we built:** Three small guards against a run going round in circles. (1) After a pause, the agent is now told that a person may have changed the page or the logged-in user, to continue from the page as it is, and not to look into who is logged in. (2) From the 3rd arrival at the same page (ignoring the part after `?`), the tool result says "you have now arrived at this page N times, try a different way or finish". (3) Both prompts say: the account you are in is the account the test means; do not open Users, Roles, Settings or billing to find out who you are, and if the test needs a different account, finish BLOCKED and say which.

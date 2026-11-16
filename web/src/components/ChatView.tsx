@@ -1,5 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import { api, type ConversationDetail, type RunMode, type Target } from "../api";
+import { api, type ConversationDetail, type Engine, type RunMode, type Target } from "../api";
+import { resolveEngine, type Engines } from "../engines";
+import { EnginePicker, EngineWarning } from "./EnginePicker";
 import { RunCard } from "./RunCard";
 
 const QUEUE_POLL_MS = 3000;
@@ -8,7 +10,7 @@ const MAX_CASES_PER_MESSAGE = 12; // same limit as the server (splitter.MAX_CASE
 interface Props {
   detail: ConversationDetail;
   targets: Target[];
-  apiKeySet: boolean;
+  engines: Engines; // null until the server has answered
   bugCount: number;
   onReload: () => void;        // reload this chat (messages, runs)
   onActivity: () => void;      // live step/bug: refresh the bug log
@@ -144,6 +146,7 @@ export function ChatView(props: Props) {
                 <RunCard
                   run={run}
                   environment={target.name}
+                  engines={props.engines}
                   onOpenImage={props.onOpenImage}
                   onActivity={() => {
                     const follow = nearBottom();
@@ -167,7 +170,7 @@ export function ChatView(props: Props) {
       {!target.logged_in && <LoginBar targetId={target.id} onLoggedIn={props.onReload} />}
       <Composer
         conversationId={conversation.id}
-        apiKeySet={props.apiKeySet}
+        engines={props.engines}
         onSent={props.onReload}
       />
     </main>
@@ -208,6 +211,24 @@ function LoginBar({ targetId, onLoggedIn }: { targetId: number; onLoggedIn: () =
 
 const SHOW_BROWSER_KEY = "qa-agent.showBrowser";
 const MAX_STEPS_KEY = "qa-agent.maxSteps";
+const ENGINE_KEY = "qa-agent.engine";
+const CLAUDE_MODEL_KEY = "qa-agent.claudeModel";
+
+function readEngine(): Engine {
+  try {
+    return localStorage.getItem(ENGINE_KEY) === "claude_code" ? "claude_code" : "openrouter";
+  } catch {
+    return "openrouter";
+  }
+}
+
+function readClaudeModel(): string {
+  try {
+    return localStorage.getItem(CLAUDE_MODEL_KEY) ?? "sonnet";
+  } catch {
+    return "sonnet";
+  }
+}
 
 function readShowBrowser(): boolean {
   try {
@@ -225,8 +246,12 @@ function readMaxSteps(): string {
   }
 }
 
-function Composer({ conversationId, apiKeySet, onSent }: { conversationId: number; apiKeySet: boolean; onSent: () => void }) {
+function Composer({ conversationId, engines, onSent }: { conversationId: number; engines: Engines; onSent: () => void }) {
   const [mode, setMode] = useState<RunMode>("explore");
+  const [chosenEngine, setChosenEngine] = useState<Engine>(readEngine);
+  const [claudeModel, setClaudeModel] = useState(readClaudeModel);
+  // A remembered choice that is not usable on this computer falls back to the other engine (see resolveEngine).
+  const { engine, blocked } = resolveEngine(engines, chosenEngine);
   const [showBrowser, setShowBrowser] = useState(readShowBrowser);
   const [maxSteps, setMaxSteps] = useState(readMaxSteps);
   const [text, setText] = useState("");
@@ -239,7 +264,7 @@ function Composer({ conversationId, apiKeySet, onSent }: { conversationId: numbe
     setError("");
     try {
       const steps = maxSteps.trim() === "" ? undefined : Number(maxSteps);
-      await api.send(conversationId, text, mode, showBrowser, steps);
+      await api.send(conversationId, text, mode, showBrowser, steps, engine, engine === "claude_code" ? claudeModel : undefined);
       setText("");
       onSent();
     } catch (e) {
@@ -260,7 +285,7 @@ function Composer({ conversationId, apiKeySet, onSent }: { conversationId: numbe
 
   return (
     <form className="composer" onSubmit={(e) => { e.preventDefault(); send(); }}>
-      {!apiKeySet && <p className="warn">No API key found for the selected provider. Add it to .env and restart the server.</p>}
+      <EngineWarning engines={engines} engine={engine} />
       {error && <p className="warn" role="alert">{error}</p>}
       <div className="composer-row">
         <div className="segmented" role="radiogroup" aria-label="Mode">
@@ -271,6 +296,15 @@ function Composer({ conversationId, apiKeySet, onSent }: { conversationId: numbe
             </button>
           ))}
         </div>
+        <EnginePicker engines={engines} engine={engine} model={claudeModel}
+          onEngine={(e) => {
+            setChosenEngine(e);
+            try { localStorage.setItem(ENGINE_KEY, e); } catch { /* private mode */ }
+          }}
+          onModel={(m) => {
+            setClaudeModel(m);
+            try { localStorage.setItem(CLAUDE_MODEL_KEY, m); } catch { /* private mode */ }
+          }} />
         <label className="switch" title="Open a visible Chrome window for this run, so you can watch the agent">
           <input
             id="show-browser"
@@ -313,11 +347,14 @@ function Composer({ conversationId, apiKeySet, onSent }: { conversationId: numbe
             ? "What should the agent explore? Add any rules: what it may create, what it must not touch."
             : "Write the test case: steps and expected results."}
         />
-        <button className="btn primary" type="submit" disabled={!text.trim() || sending}>
+        <button className="btn primary" type="submit" disabled={!text.trim() || sending || blocked}>
           {sending ? "Sending…" : "Send"}
         </button>
       </div>
       <p className="hint">
+        {engine === "claude_code"
+          ? "Runs with your Claude login on this computer (Claude Code). No Pause for these runs, and a pasted list of test cases is not split: send one case per message. "
+          : ""}
         {mode === "explore"
           ? "Enter to send · Shift+Enter for a new line"
           : `Ctrl/⌘ + Enter to send · a pasted list is split into one run per test case: up to ${MAX_CASES_PER_MESSAGE} per message, more is rejected`}

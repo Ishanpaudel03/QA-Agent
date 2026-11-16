@@ -10,7 +10,7 @@ import time
 import unittest
 from pathlib import Path
 
-from qa_agent.agent import OBS_SEP, REASONING_KEYS, _compact, _on_site, run_case
+from qa_agent.agent import OBS_SEP, REASONING_KEYS, REPEAT_ACTIONS, REPEAT_FIRM, RepeatGuard, _compact, _on_site, run_case
 from qa_agent.cases import TestCase, collect_cases
 from qa_agent.llm import LLMError, Reply, ToolCall
 
@@ -76,6 +76,9 @@ class FakeBrowser:
 
     def is_sensitive(self, element_id):
         return False
+
+    def label_of(self, element_id):
+        return f'button "Go {element_id}"'
 
     def screenshot(self, filename):
         return self.dir / filename, "QUJD"
@@ -246,6 +249,34 @@ class AgentLoopTest(unittest.TestCase):
         self.assertIn("paused and then continued", note)
         self.assertIn("logged in as a different user", note)
         self.assertIn("Do not look into who is logged in", note)
+
+    def test_a_note_typed_when_pressing_play_reaches_the_agent_with_the_page(self):
+        # Run 106: the tester opened the quote's share page while paused; the agent had no idea why and walked away.
+        seconds = iter([0.0, 0.01, 0.0])
+
+        def hold():
+            s = next(seconds)
+            time.sleep(s)
+            return s
+
+        _, client = self.run_fake([lambda m: call("click", {"element_id": 1}), lambda m: call("click", {"element_id": 1}),
+                                   lambda m: call("finish", FINISH_PASS)], hold=hold,
+                                  take_note=lambda: "I opened the quote's share page. Pay with the Finix test card.")
+        note = client.seen[1][-1]["content"][0]["text"]
+        self.assertIn("The tester says: I opened the quote's share page. Pay with the Finix test card.", note)
+        self.assertIn("Follow this first.", note)
+
+    def test_a_resume_without_a_note_adds_nothing(self):
+        seconds = iter([0.0, 0.01, 0.0])
+
+        def hold():
+            s = next(seconds)
+            time.sleep(s)
+            return s
+
+        _, client = self.run_fake([lambda m: call("click", {"element_id": 1}), lambda m: call("click", {"element_id": 1}),
+                                   lambda m: call("finish", FINISH_PASS)], hold=hold, take_note=lambda: "")
+        self.assertNotIn("The tester says", client.seen[1][-1]["content"][0]["text"])
 
     def test_arriving_at_the_same_page_again_and_again_is_pointed_out(self):
         class Wandering(FakeBrowser):
@@ -581,6 +612,94 @@ class DemoShopIntegrationTest(unittest.TestCase):
         self.assertIsNone(r.error)
         self.assertEqual([s.action for s in r.steps], ["click", "click"])
         self.assertEqual(r.verdict, "PASS")
+
+
+class SnapshotLimitTest(unittest.TestCase):
+    def test_both_engines_share_the_smaller_snapshot_limits(self):
+        # Our loop and the Claude Code session both call Browser.observe() with no limits, so these are the limits.
+        from qa_agent.browser import MAX_ELEMENTS, MAX_TEXT_CHARS
+        self.assertEqual((MAX_ELEMENTS, MAX_TEXT_CHARS), (80, 1500))
+
+    def test_the_agent_loop_does_not_override_them(self):
+        import inspect
+        import re
+
+        import qa_agent.agent as agent
+        self.assertEqual(re.findall(r"observe\([^)]", inspect.getsource(agent)), [])   # no observe(<limits>) anywhere
+
+
+class RepeatGuardTest(unittest.TestCase):
+    """Run 130 spent 50 steps reopening the same menus on one URL; run 134 cycled five menus for 40 steps. The same
+    action that gives the same page again is the signal; the same click on a page that keeps changing is not."""
+
+    PAGE = '[1] button "More actions"\n--- Visible text ---\nInvoice'
+    POPUP = '[1] button "More actions"\n[2] menuitem "Download"\n--- Visible text ---\nInvoice'
+
+    def test_the_third_identical_action_on_an_identical_page_warns_and_the_fifth_is_firm(self):
+        guard = RepeatGuard()
+        said = [guard.check(self.PAGE, "click", {"element_id": 1}, 'button "More actions"') for _ in range(5)]
+        self.assertEqual((REPEAT_ACTIONS, REPEAT_FIRM), (3, 5))
+        self.assertEqual([r.level for r in said], [0, 0, 1, 1, 2])
+        self.assertIn('click button "More actions") 3 times', said[2].text)
+        self.assertIn("STOP repeating", said[4].text)
+
+    def test_the_same_result_counts_even_when_the_page_before_differed(self):
+        # Run 134: other menus were opened in between, so the page BEFORE was never byte-identical,
+        # but opening "Tax breakdown" ended on the same popup every time.
+        guard = RepeatGuard()
+        levels = [guard.check(f"base page, variant {i}", "click", {"element_id": 10 + i}, 'button "Tax breakdown"',
+                              obs_after=self.POPUP).level for i in range(3)]
+        self.assertEqual(levels, [0, 0, 1])
+
+    def test_a_page_that_changed_between_repeats_is_not_a_loop(self):
+        guard = RepeatGuard()   # adding the 11th product is not wandering: the quote is different each time
+        said = [guard.check(f"Subtotal ${i}", "click", {"element_id": 1}, 'button "Add"', obs_after=f"Subtotal ${i + 1}")
+                for i in range(10)]
+        self.assertEqual({r.level for r in said}, {0})
+
+    def test_other_actions_or_other_elements_count_separately(self):
+        guard = RepeatGuard()
+        for args in ({"element_id": 1}, {"element_id": 2}, {"element_id": 3}):
+            self.assertEqual(guard.check(self.PAGE, "click", args).level, 0)
+        self.assertEqual([guard.check(self.PAGE, "press_key", {"key": "Escape"}).level for _ in range(3)], [0, 0, 1])
+
+    def test_typed_text_is_part_of_the_action(self):
+        guard = RepeatGuard()
+        levels = [guard.check(self.PAGE, "type", {"element_id": 1, "text": str(i)}, obs_after=self.PAGE).level
+                  for i in range(5)]
+        self.assertEqual(set(levels), {0})   # trying five different values is testing, not looping
+
+    def test_console_events_that_only_appear_once_do_not_hide_a_loop(self):
+        guard = RepeatGuard()
+        with_events = self.PAGE + "\n\n--- New console / network / dialog events ---\n[network] GET /x -> HTTP 500"
+        guard.check(with_events, "click", {"element_id": 1})
+        guard.check(self.PAGE, "click", {"element_id": 1})
+        self.assertEqual(guard.check(self.PAGE, "click", {"element_id": 1}).level, 1)
+
+    def test_the_firm_message_names_the_controls_it_keeps_cycling(self):
+        guard = RepeatGuard()
+        for _ in range(3):
+            guard.check("a", "click", {"element_id": 1}, 'button "Tax breakdown"', obs_after=self.POPUP)
+            guard.check("b", "press_key", {"key": "Escape"}, obs_after=self.PAGE)
+        last = None
+        for _ in range(2):
+            last = guard.check("c", "click", {"element_id": 2}, 'button "Tax breakdown"', obs_after=self.POPUP)
+        self.assertEqual(last.level, 2)
+        self.assertIn('click button "Tax breakdown"', last.text)
+        self.assertIn("press_key", last.text)
+
+    def test_the_loop_warns_the_model_and_logs_the_level_on_the_step(self):
+        case = collect_cases(ROOT / "cases" / "01-add-to-cart.md")[0]
+        client = FakeClient([lambda m: call("click", {"element_id": 1}) for _ in range(5)] +
+                            [lambda m: call("finish", FINISH_PASS)])
+        r = run_case(case, Path(tempfile.mkdtemp()), client, browser_factory=FakeBrowser)
+        # Each result as the model first saw it (the call right after it); older ones are trimmed later by _compact.
+        results = [[m for m in client.seen[k] if m["role"] == "tool"][-1]["content"] for k in range(1, 6)]
+        self.assertNotIn("exact action", results[0] + results[1])
+        self.assertIn("exact action", results[2])
+        self.assertIn("STOP repeating", results[4])
+        self.assertEqual([s.repeat_warning for s in r.steps], [0, 0, 1, 1, 2])   # what the database will show
+        self.assertEqual({s.label for s in r.steps}, {'button "Go 1"'})
 
 
 if __name__ == "__main__":
