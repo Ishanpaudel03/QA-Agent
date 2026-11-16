@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .agent import (CLEANUP_HINT, CLEANUP_HINT_AT, EXPLORE_PROMPT, EXPLORE_TOOLS, FINISH_HINT_AT, OBS_SEP,
-                    REPEAT_VISITS, SYSTEM_PROMPT, TOOLS, CaseResult, Step, _apply_finish, _host, _on_site,
+                    REPEAT_VISITS, SYSTEM_PROMPT, TOOLS, CaseResult, RepeatGuard, Step, _apply_finish, _host, _on_site,
                     _page_key)
 from .browser import Browser
 from .cases import TestCase
@@ -138,6 +138,8 @@ class QASession:
         self.steps: list[Step] = []
         self.bugs: list[dict] = []
         self._visits: dict[str, int] = {}
+        self._repeats = RepeatGuard()   # an identical action on an identical page, again (see agent.RepeatGuard)
+        self._last_page = ""            # the page as the other program's model last saw it
         self._started = time.time()
         self.last_used = time.time()
         self.ended = False
@@ -170,11 +172,14 @@ class QASession:
                 self._thread = _BrowserThread(self._factory, self.art, not self.headed, login)
                 first = self._thread.call(lambda b: b.execute("navigate", {"url": url}))
                 page = self._thread.call(lambda b: b.observe())
+                self._last_page = page
             except BaseException as e:
                 self._close_run("error", f"Could not start the browser: {e}")
                 raise SessionError(f"could not start the browser: {e}") from None
             rules = EXPLORE_PROMPT if self.explore else SYSTEM_PROMPT
-            brief = build_brief(self.goal, self.target, [], [])
+            # Earlier runs are not passed (the other program keeps its own history), but what the tester marked
+            # intended belongs to the SITE, so these runs get it too.
+            brief = build_brief(self.goal, self.target, [], [], intended=self.store.list_intended(self.target["id"]))
             tag = "focus" if self.explore else "test_case"
             return (f"{PREFACE}{rules}\n\n<{tag}>\n{brief}\n</{tag}>\n\n"
                     f"Run #{self.run['id']}. You have {self.max_steps} actions.\n\n{first}{OBS_SEP}{page}")
@@ -202,6 +207,9 @@ class QASession:
             # Decided before acting: ids are rebuilt by the next observation. Card numbers must not reach the record.
             hide = name == "type" and self._thread.call(lambda b: b.is_sensitive(args.get("element_id")))
             before = self._thread.call(lambda b: _page_key(b.url))
+            # Read before acting: the next observation renumbers the ids and replaces the page.
+            label = self._thread.call(lambda b: b.label_of(args.get("element_id"))) if "element_id" in args else ""
+            page_before = self._last_page
             result = self._thread.call(lambda b: b.execute(name, args))
             now_url = self._thread.call(lambda b: b.url)
             if not _on_site(now_url, self.site_host):
@@ -216,8 +224,11 @@ class QASession:
                 page = self._thread.call(lambda b: b.observe())
             except Exception as e:
                 page = f"(could not read the page: {type(e).__name__}: {e})"
+            self._last_page = page
             left = self.max_steps - n
             text = f"{result}{OBS_SEP}{page}\n\n[actions left: {left}]"
+            repeat = self._repeats.check(page_before, name, args, label, obs_after=page)
+            text += repeat.text
             arrived = _page_key(now_url)
             if arrived != before:
                 self._visits[arrived] = self._visits.get(arrived, 0) + 1
@@ -230,9 +241,11 @@ class QASession:
                 text += CLEANUP_HINT
 
             logged = {**args, "text": HIDDEN} if hide else dict(args)
-            step = Step(n, name, logged, result, shot_name, act_ms=round((time.time() - started) * 1000))
+            step = Step(n, name, logged, result, shot_name, act_ms=round((time.time() - started) * 1000), label=label,
+                        repeat_warning=repeat.level)
             self.steps.append(step)
-            self.store.add_step(self.run["id"], n, name, logged, result, screenshot=shot_ref, act_ms=step.act_ms)
+            self.store.add_step(self.run["id"], n, name, logged, result, screenshot=shot_ref, act_ms=step.act_ms,
+                                label=label, repeat_warning=repeat.level)
             return ActResult(text, shot_b64 if name == "screenshot" else None)
 
     # ---------- reporting ----------

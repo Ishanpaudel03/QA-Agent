@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from qa_agent.store import MIGRATIONS, Store
+from qa_agent.store import MIGRATIONS, Store, title_key, url_path_key
 
 
 class StoreTest(unittest.TestCase):
@@ -160,6 +160,21 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(bugs[0]["steps_to_reproduce"], ["Open invoice", "Double-click Apply"])
         self.assertEqual([b["title"] for b in self.store.list_bugs(severity="major")], ["HTTP 500"])
 
+    def test_a_step_remembers_what_it_acted_on(self):
+        run = self._run()
+        self.store.add_step(run["id"], 1, "click", {"element_id": 4}, "Clicked [4]", label='button "More actions"')
+        self.store.add_step(run["id"], 2, "scroll", {}, "Scrolled")
+        labels = [s["label"] for s in self.store.list_steps(run["id"])]
+        self.assertEqual(labels, ['button "More actions"', ""])      # page-wide actions have no label
+
+    def test_a_step_records_whether_the_repeat_guard_spoke_up(self):
+        run = self._run()
+        self.store.add_step(run["id"], 1, "click", {"element_id": 4}, "Clicked [4]", repeat_warning=2)
+        self.store.add_step(run["id"], 2, "scroll", {}, "Scrolled")
+        self.assertEqual([s["repeat_warning"] for s in self.store.list_steps(run["id"])], [2, 0])
+        with self.assertRaises(Exception):   # only 0, 1 or 2 are allowed
+            self.store.add_step(run["id"], 3, "click", {}, "x", repeat_warning=7)
+
     def test_clear_bugs_removes_chat_bugs_only(self):
         other = self.store.create_conversation(self.target["id"], "Orders")
         run = self._run()
@@ -237,6 +252,98 @@ class LoginFileTest(unittest.TestCase):
 
     def test_a_missing_file_is_none_not_a_path_to_nowhere(self):
         self.assertIsNone(self.store.login_file(self.target("data/sessions/target-9.json")))
+
+
+class IntendedTest(unittest.TestCase):
+    """"This is intended": remembered per site, so a brand-new chat on the same site still knows."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.tmp.name) / "data" / "qa.db")
+        self.target = self.store.create_target("Staging", "https://staging.example.com")
+        self.chat = self.store.create_conversation(self.target["id"], "Invoices")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _bug(self, chat=None, **fields):
+        chat = chat or self.chat
+        run = self.store.create_run(chat["id"], "explore", "go", "fake")
+        bug = {"title": "Minus sign dropped", "severity": "minor", "url": "https://staging.example.com/invoices/42?x=1",
+               "expected": "reject", "actual": "shows $50.00", **fields}
+        return self.store.add_bug(run["id"], bug)
+
+    def test_page_and_title_keys_ignore_ids_query_case_and_punctuation(self):
+        self.assertEqual(url_path_key("https://a.com/Invoices/42/?tab=2#top"), "/invoices/{id}")
+        self.assertEqual(url_path_key("https://a.com/invoices/fd553d22-b974-4974-8c81-6426f55a75ce"), "/invoices/{id}")
+        self.assertEqual(title_key("Minus  sign: dropped!"), title_key("minus sign dropped"))
+
+    def test_marking_remembers_the_bug_for_the_whole_site_and_survives_clearing_the_chat(self):
+        bug = self._bug()
+        marked = self.store.mark_bug_intended(bug["id"], "validation is planned for v2")
+        self.assertIsNotNone(marked["intended_id"])
+        (item,) = self.store.list_intended(self.target["id"])
+        self.assertEqual((item["title"], item["url_path"], item["note"], item["source_bug_id"]),
+                         ("Minus sign dropped", "/invoices/{id}", "validation is planned for v2", bug["id"]))
+        self.store.clear_bugs(self.chat["id"])               # clearing a chat's bug log must not wipe the memory
+        self.assertEqual(len(self.store.list_intended(self.target["id"])), 1)
+
+    def test_marking_twice_only_updates_the_note(self):
+        bug = self._bug()
+        self.store.mark_bug_intended(bug["id"], "first")
+        self.store.mark_bug_intended(bug["id"], "second")
+        (item,) = self.store.list_intended(self.target["id"])
+        self.assertEqual(item["note"], "second")
+
+    def test_a_matching_bug_in_a_new_chat_is_saved_but_tagged(self):
+        self.store.mark_bug_intended(self._bug()["id"])
+        other_chat = self.store.create_conversation(self.target["id"], "Months later")
+        again = self._bug(chat=other_chat, title="MINUS sign dropped.",            # same thing, new words and case
+                          url="https://staging.example.com/invoices/99")           # same page, another invoice
+        self.assertIsNotNone(again["intended_id"])
+        self.assertEqual(len(self.store.list_bugs(conversation_id=other_chat["id"])), 1)   # kept, never dropped
+        self.assertIsNotNone(self.store.list_intended(self.target["id"])[0]["last_matched_at"])
+
+    def test_a_different_title_or_page_is_not_tagged(self):
+        self.store.mark_bug_intended(self._bug()["id"])
+        self.assertIsNone(self._bug(title="Total is wrong")["intended_id"])
+        self.assertIsNone(self._bug(url="https://staging.example.com/orders/42")["intended_id"])
+
+    def test_another_site_does_not_inherit_the_mark(self):
+        self.store.mark_bug_intended(self._bug()["id"])
+        other_site = self.store.create_target("Other", "https://other.example.com")
+        other_chat = self.store.create_conversation(other_site["id"], "Other chat")
+        self.assertIsNone(self._bug(chat=other_chat)["intended_id"])
+        self.assertEqual(self.store.list_intended(other_site["id"]), [])
+
+    def test_auto_detected_errors_are_never_tagged(self):
+        self.store.mark_bug_intended(self._bug()["id"])
+        run = self.store.create_run(self.chat["id"], "explore", "go", "fake")
+        auto = self.store.add_bug(run["id"], {"title": "Minus sign dropped", "url": "https://staging.example.com/invoices/1"},
+                                  source="auto")
+        self.assertIsNone(auto["intended_id"])
+
+    def test_unmarking_releases_every_tagged_bug(self):
+        first = self._bug()
+        self.store.mark_bug_intended(first["id"])
+        second = self._bug()
+        self.assertIsNotNone(second["intended_id"])
+        released = self.store.unmark_bug_intended(first["id"])
+        self.assertIsNone(released["intended_id"])
+        self.assertIsNone(self.store.get_bug(second["id"])["intended_id"])
+        self.assertEqual(self.store.list_intended(self.target["id"]), [])
+
+    def test_tagged_bugs_leave_the_sidebar_count_and_deleting_the_site_deletes_its_memory(self):
+        self.store.mark_bug_intended(self._bug()["id"])
+        self.assertEqual({c["title"]: c["bug_count"] for c in self.store.list_conversations()}["Invoices"], 0)
+        with self.store._conn() as db:
+            db.execute("DELETE FROM targets WHERE id = ?", (self.target["id"],))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM intended").fetchone()[0], 0)
+
+    def test_unknown_bug_ids_are_not_found(self):
+        self.assertIsNone(self.store.mark_bug_intended(9999))
+        self.assertIsNone(self.store.unmark_bug_intended(9999))
+        self.assertFalse(self.store.delete_intended(9999))
 
 
 if __name__ == "__main__":

@@ -277,6 +277,14 @@ export function RunCard({ run, environment, engines, onOpenImage, onActivity, on
                 <p className="action">
                   <code>{describe(s)}</code>
                   <span className={s.result.startsWith("ERROR") ? "result err" : "result"}>{s.result}</span>
+                  {s.repeat_warning > 0 && (
+                    <span
+                      className={s.repeat_warning > 1 ? "repeat-badge firm" : "repeat-badge"}
+                      title="The agent did this again and got the same page as before; it was told to move on."
+                    >
+                      {s.repeat_warning > 1 ? "repeat: told to stop" : "repeat warning"}
+                    </span>
+                  )}
                 </p>
                 {measured(s) && (
                   <p className={s.model_ms > SLOW_MS || s.retries > 0 ? "timing slow" : "timing"}
@@ -364,5 +372,6 @@ function describe(s: Step): string {
   if (s.action === "press_key") return `press ${String(a.key ?? "")}`;
   if (s.action === "scroll") return `scroll ${String(a.direction ?? "down")}`;
   if (s.action === "wait") return `wait ${String(a.seconds ?? "")}s`;
-  return `${s.action}${id}`;
+  // The label makes a run's repeated clicks readable: "click [29] button "More actions"" five times is a loop.
+  return `${s.action}${id}${s.label ? ` ${s.label}` : ""}`;
 }

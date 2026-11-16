@@ -95,6 +95,10 @@ export interface Step {
   prompt_tokens: number;
   retries: number;
   retry_s: number;
+  /** What the action was done to, e.g. `button "More actions"`. Empty for older steps and page-wide actions. */
+  label: string;
+  /** 0, or how firmly the repeat guard spoke up on this step: 1 warning, 2 told to stop repeating. */
+  repeat_warning: number;
 }
 
 export interface Bug {
@@ -110,6 +114,22 @@ export interface Bug {
   url: string;
   screenshot_url: string | null;
   created_at: string;
+  /** Set when the tester marked this bug "intended", or a later bug matched an intended item. */
+  intended_id: number | null;
+}
+
+/** Something the tester said is intended behaviour of a site; the agent is told about it on every run there. */
+export interface IntendedItem {
+  id: number;
+  target_id: number;
+  title: string;
+  expected: string;
+  actual: string;
+  url_path: string;
+  note: string;
+  source_bug_id: number | null;
+  created_at: string;
+  last_matched_at: string | null;
 }
 
 export interface ConversationDetail {
@@ -174,6 +194,10 @@ export const api = {
         ...(engine ? { engine, ...(engine === "claude_code" && claude_model ? { claude_model } : {}) } : {}) }),
   bugs: (id: number) => request<Bug[]>("GET", `/api/conversations/${id}/bugs`),
   clearBugs: (id: number) => request<void>("DELETE", `/api/conversations/${id}/bugs`),
+  markIntended: (bugId: number, note: string) => request<Bug>("POST", `/api/bugs/${bugId}/intended`, { note }),
+  unmarkIntended: (bugId: number) => request<Bug>("DELETE", `/api/bugs/${bugId}/intended`),
+  intended: (targetId: number) => request<IntendedItem[]>("GET", `/api/targets/${targetId}/intended`),
+  deleteIntended: (id: number) => request<void>("DELETE", `/api/intended/${id}`),
   bugsCsvUrl: (id: number) => `/api/conversations/${id}/bugs.csv`,
 
   run: (id: number) => request<RunDetail>("GET", `/api/runs/${id}`),

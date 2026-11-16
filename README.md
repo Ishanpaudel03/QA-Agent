@@ -19,6 +19,7 @@
 
 - **Tests any web app** — a staging site, an admin panel, a SaaS dashboard — by operating the browser the way a person would: clicking, typing, reading the screen.
 - **Two ways to work:** run a **written test case** (steps + expected results) or turn it loose in **explore mode** ("find bugs on the invoices page") with no script.
+- **It learns what is intended.** Tick "It's intended, not a bug" on a bug card (with an optional reason) and the agent is told about it on every later run on that site, in new chats too. Repeats are filed away, not deleted, and you can forget an item any time.
 - **Evidence, not vibes.** Every verdict quotes the exact on-page text, element state, URL, or network event. Screenshots are attached. Totals are recomputed.
 - **Catches what humans skim past:** console errors, failed/4xx/5xx requests, totals that don't add up, silent value changes, broken validation.
 - **Model-agnostic brain:** works with Google Gemini or any model on OpenRouter, selected by a flag. No vendor SDK — just plain HTTP.
@@ -164,6 +165,8 @@ claude mcp add qa-agent -e PYTHONPATH=/abs/path/to/qa-agent -- /abs/path/to/qa-a
 ```
 
 Then ask it, for example: *"Use qa-agent to run this test case on the Staging site: ..."*. It lists the sites you added in the web UI, starts a session with `qa_start`, and finishes with `qa_finish`.
+
+You can also ask about what is already saved: *"What are the bugs in my Customer archive chat?"* The read-only tools are `qa_list_chats` (chats with their ids), `qa_list_runs` (optionally one chat's runs), `qa_get_run` (one run's steps) and `qa_list_bugs` (the bugs of one run or of a whole chat). Text only, no screenshots.
 
 ### Or start it from the web UI (Claude Code engine)
 

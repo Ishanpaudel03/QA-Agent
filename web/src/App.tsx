@@ -97,7 +97,7 @@ export function App() {
             detail={detail}
             targets={targets}
             engines={status?.engines ?? null}
-            bugCount={bugs.filter((b) => b.source === "agent").length}
+            bugCount={bugs.filter((b) => b.source === "agent" && b.intended_id === null).length}
             onReload={reloadChat}
             onActivity={() => loadBugs(detail.conversation.id)}
             onDeleted={() => { setSelectedId(null); loadLists(); }}
@@ -107,7 +107,10 @@ export function App() {
           />
           <BugPanel
             conversationId={detail.conversation.id}
+            targetId={detail.target.id}
             bugs={bugs}
+            onBugChanged={(changed) => { setBugs((prev) => prev.map((b) => (b.id === changed.id ? changed : b))); loadLists(); }}
+            onReloadBugs={() => { loadBugs(detail.conversation.id); loadLists(); }}
             onCleared={() => { setBugs([]); loadLists(); }}
             onOpenImage={setImage}
             onClose={() => setBugsOpen(false)}

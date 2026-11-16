@@ -46,7 +46,8 @@ class FakeClaude:
         self.store.update_run(run_id, status="done", verdict="FAIL", summary="Total is wrong", finished_at=_now())
         self.store.add_message(run["conversation_id"], "agent", "**FAIL** from the session", run_id=run_id)
         return ClaudeOutcome(0, result={"usage": {"input_tokens": 10, "cache_creation_input_tokens": 100,
-                                                  "cache_read_input_tokens": 1000, "output_tokens": 50}})
+                                                  "cache_read_input_tokens": 1000, "output_tokens": 50},
+                                  "total_cost_usd": 0.0421, "num_turns": 7})
 
 
 class EngineBase(unittest.TestCase):
@@ -98,6 +99,9 @@ class WorkerTest(EngineBase):
         self.assertEqual((run["status"], run["verdict"]), ("done", "FAIL"))     # the session's verdict, untouched
         self.assertEqual(self.last_message(), "**FAIL** from the session")      # and no second message from us
         self.assertEqual((run["input_tokens"], run["output_tokens"]), (1110, 50))
+        # The parts are kept apart: input_tokens above adds cache reads in, which overstates the cost.
+        self.assertEqual((run["cache_read"], run["cache_created"], run["num_turns"]), (1000, 100, 7))
+        self.assertAlmostEqual(run["cost_usd"], 0.0421)
 
     def test_steps_are_published_once_each(self):
         run_id = self.start()

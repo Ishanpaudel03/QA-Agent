@@ -4,6 +4,130 @@ Newest entries at the top.
 
 ---
 
+## [2026-11-16] A stronger repeat guard, and a record of when it fires
+
+**What we built:** The repeat guard (both engines) now has two checks, and either one counts: the same action on an identical-looking page (as before), or the same action on the same control (by its label) that ended on exactly the same page as last time. It warns from the 3rd repeat and, from the 5th, sends a firmer "STOP repeating" message that names the controls it keeps cycling through and tells it to move to the next test step or finish. Each step now records `repeat_warning` (0, 1 or 2; migration 11), and the run card shows a small badge.
+
+**Why:** Run 134 spent about 40 of its 98 steps cycling five menus (Tax breakdown 10 times, More actions 7, Finance 7, Escape 12) and the guard apparently never caught it: other menus were opened in between, so the page before an action was rarely byte-identical. The outcome check catches that, because opening the same menu shows the same popup each time. We also could not tell whether the guard had fired at all, because the warning was never stored.
+
+**Alternatives considered:**
+- Refusing the action after many repeats: stops loops for sure, but could block a menu the agent genuinely needs to open again later. The user chose warnings only.
+- Counting by control label on the same URL regardless of the result: flags legitimate repeats such as adding many products with one "Add" button.
+
+**Trade-offs / limitations:** Still a nudge; the model may ignore it, and now we can measure that. A control whose popup shows something that changes (a clock, a counter) is not caught. Quick typing steps have no page after them, so only the "before" check applies to them. The firm message lists controls repeated in the last 15 actions, which can include a harmless one.
+
+**Key terms:** *Outcome check*: comparing the page an action ended on with the page the same action ended on last time.
+
+**Files touched:** `qa_agent/agent.py`, `qa_agent/session.py`, `qa_agent/jobs.py`, `qa_agent/store.py` (migration 11), `web/src/api.ts`, `web/src/components/RunCard.tsx`, `web/src/styles.css`, `tests/test_agent.py`, `tests/test_session.py`, `tests/test_store.py`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`, `CLAUDE.md`
+
+**Interview line:** My first loop check missed a run that cycled through several menus, so I added a second check on the outcome (same action, same result) and started recording every firing, so its effect can be measured instead of assumed.
+
+---
+
+## [2026-11-16] One snapshot size for both engines (80 elements, 1,500 characters)
+
+**What we built:** The smaller page snapshot (at most 80 interactive elements and 1,500 characters of page text) now applies to our own loop (DeepSeek and the other OpenRouter models) as well as to Claude Code. It is one setting, `browser.MAX_ELEMENTS` / `MAX_TEXT_CHARS`; the separate Claude-only constants in `session.py` are gone. The standing rule, now in `CLAUDE.md`: every behaviour change applies to both engines unless it is impossible.
+
+**Why:** The first version (2026-11-14) limited only Claude Code, so a DeepSeek run such as 133 got no benefit and the two engines behaved differently for no good reason. Our loop already trims old snapshots, but each new one was still about 4k tokens, and a full snapshot is sent on every step. One shared number also cannot drift apart again.
+
+**Alternatives considered:**
+- Keep two numbers (smaller for Claude Code, larger for our loop): more code, and a difference nobody asked for.
+- Add the same limits to `agent.py` separately: two places to change next time.
+
+**Trade-offs / limitations:** A long page is cut sooner for DeepSeek too, so it may need an extra scroll or miss an element on a very dense page (the snapshot says when it is cut). DeepSeek was tuned with the old limits, so its pass/fail results may move; the saving is not measured yet and should be compared on a rerun of a long case (for example the invoice test). Remaining differences, by design of the engines: history trimming and quick-type batching exist only in our loop; our loop has no per-run cost figure (token counts only); Claude Code runs get no earlier-chat summaries.
+
+**Key terms:** *Shared constant*: one value that two code paths both read, so they cannot disagree.
+
+**Files touched:** `qa_agent/browser.py`, `qa_agent/session.py`, `tests/test_agent.py`, `tests/test_session.py`, `tests/test_element_cap.py`, `CLAUDE.md`, `docs/DECISIONS.md`
+
+**Interview line:** A limit I had applied to one engine only belonged in the shared browser layer, so I moved it there and made "both engines" a standing rule instead of fixing it case by case.
+
+---
+
+## [2026-11-16] A repeat guard: tell the agent when it does the same thing on the same page again
+
+**What we built:** A `RepeatGuard` (in `agent.py`, used by both our own loop and the Claude Code session) that remembers, for each action, what the page looked like just before it. From the 3rd identical action on an identical-looking page, the tool result adds: "You have now done this exact action (click button "More actions") 3 times on a page that looked exactly the same each time... try a different way, or finish and say what blocked you." Each step also saves a `label` (`button "More actions"`), shown in the run card.
+
+**Why:** Run 130 (DeepSeek) spent about 50 of its 86 steps reopening the same menus and pressing Escape 10 times. The existing guard (`REPEAT_VISITS`) only noticed arriving at the same page URL, and these repeats happen inside one page, so it never fired. The step log held only an element id, which is renumbered on every page, so the repeats could not even be read back afterwards.
+
+**Alternatives considered:**
+- Count repeats by (page path, action, element label), as first planned: it would falsely warn on legitimate repeats, for example clicking the same "Add" button to put 11 products on a quote (run 126). The page differs each time there (the quote changes), the label does not.
+- A hard stop after N repeats: a stuck model would end, but a legitimate repetition would be cut off too. A nudge costs little and can be ignored when it is wrong.
+- Capping Escape presses separately: not needed; Escape is just another action on the same page state.
+
+**Trade-offs / limitations:** It is a nudge, not a stop; a model can still ignore it (we have not yet measured how often DeepSeek or Claude obey). A loop that never returns to a byte-identical page (a clock or counter on screen, a random banner) is not caught. Several visits to the same state can be legitimate (re-checking a total after each change), in which case the message is a mild false alarm. The guard counts only what the model saw as its page, so a long `quick` batch of typing counts against the page shown before the batch. We have not replayed run 130 against it: its observations were not stored, which is the reason for the label column.
+
+**Key terms:** *Page state key*: a short fingerprint (hash) of the page text the model last saw, minus the one-off events section. *Hash*: a fixed-size fingerprint of some text; same text, same fingerprint.
+
+**Files touched:** `qa_agent/agent.py`, `qa_agent/browser.py`, `qa_agent/session.py`, `qa_agent/jobs.py`, `qa_agent/store.py` (migration 10), `web/src/api.ts`, `web/src/components/RunCard.tsx`, `tests/test_agent.py`, `tests/test_session.py`, `tests/test_store.py`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`, `CLAUDE.md`
+
+**Interview line:** A URL-based loop check missed a run that wandered inside one page, so I keyed the check on "same action on an identical-looking page", which catches real loops without flagging legitimate repeats like adding eleven products.
+
+---
+
+## [2026-11-16] "It's intended": the agent remembers what you marked, per site
+
+**What we built:** Each agent-reported bug card has an "It's intended, not a bug" checkbox with an optional "why". Ticking it saves an item for the bug's whole site (a new `intended` table, migration 9). From then on every run on that site (our own loop and the Claude Code engine) is told the list in a `<known_intended_behaviour>` block (newest first, at most 30 items), and a bug the agent still reports with the same title on the same page is saved but tagged and filed away instead of listed. Unticking forgets the item. A "Intended on this site" list under the bug log shows and removes items, even after the chat's bug log was cleared.
+
+**Why:** Some reported bugs are really intended behaviour, and the agent had no way to learn that. Its only memory was the earlier bugs of the same chat (and nothing at all on the Claude Code path), so a new chat a year later would report the same thing again. The memory belongs to the site, not the chat, because the site is what stays the same.
+
+**Alternatives considered:**
+- Per chat only: simplest, but a new chat starts from zero, which is the problem we were solving.
+- Silently dropping matching bugs: a wrong "intended" mark could then hide a real regression forever. We keep the bug, tag it, and hide it only from the main list.
+- Fuzzy or AI matching of "same bug": more catches, but a wrong match hides a real bug. The backstop is exact (title ignoring case and punctuation, page ignoring ids and query), and the agent reading the list is the main mechanism.
+- A vector database or embeddings for memory: a new dependency for a list of 30 lines. Not needed yet.
+
+**Trade-offs / limitations:** The agent reads the list, so it is a strong hint, not a guarantee. The exact-match backstop catches only repeats with the same title, and models word titles differently, so it will often not fire. A wrong mark still hides future bugs from the main list (they stay behind the "include intended" toggle). Memory is shared by everyone who tests that site. Items are never expired: a behaviour can change when the app changes, so old items should be reviewed. Past the 30-item cap the oldest unused items are not sent. Text from earlier bug reports came partly from web pages, so it is cut to 200 characters per field and stripped of angle brackets before it goes into the prompt, but this lowers the prompt-injection risk, it does not remove it. The UI was type-checked and built but not clicked through in a browser.
+
+**Key terms:** *Per-site (target) memory*: kept against the site, so it outlives any chat. *Backstop*: the cheap exact check on save that tags repeats even if the agent ignored the list. *Prompt injection*: text on a page trying to give the model instructions.
+
+**Files touched:** `qa_agent/store.py`, `qa_agent/jobs.py`, `qa_agent/session.py`, `qa_agent/server.py`, `web/src/api.ts`, `web/src/App.tsx`, `web/src/components/BugPanel.tsx`, `web/src/styles.css`, `tests/test_store.py`, `tests/test_server.py`, `tests/test_session.py`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`, `README.md`, `CLAUDE.md`
+
+**Interview line:** The agent's only memory was one chat's history, so I added a per-site "intended" list that is fed to every run on the site, with a cautious exact-match backstop that tags repeats instead of deleting them, so a wrong mark can't hide a real regression for good.
+
+---
+
+## [2026-11-14] Smaller page snapshots for Claude Code runs, and the real cost of each run saved
+
+**What we built:** (1) Two limits for the Claude Code engine only: the page snapshot returned after each action now holds at most 80 interactive elements and 1,500 characters of page text (our own loop keeps 150 and 4,000). (2) Each Claude Code run now stores `cost_usd`, `num_turns`, `cache_read` and `cache_created` next to the existing token counts (migration 8).
+
+**Why:** DeepSeek runs were made cheaper by trimming old page snapshots out of the conversation before every model call. With Claude Code we do not own the conversation, so we cannot trim: every snapshot we return stays in its context for the rest of the run and is paid for again on each later turn (cheaply, because of prompt caching, but it still counts toward usage). The only lever on our side is to return less in the first place. The new columns are there because the old `input_tokens` figure adds cache reads to fresh input, which overstates the bill, and there was no way to prove a saving.
+
+**Alternatives considered:**
+- Lower the limits for every engine: our own loop already trims history, and DeepSeek works well with the larger snapshot; changing it would risk the results we already tuned.
+- Send only what changed since the last snapshot: bigger saving, but more code and more ways to hide something the tester needs. Kept as a later step, to be decided from the measured numbers.
+- Lower the model's effort, or use Haiku: may cost accuracy, so it should be an option the user chooses, not a silent default.
+
+**Trade-offs / limitations:** A long page is cut sooner, so the tester may need an extra scroll to reach an element (the snapshot says when it is cut). We have not yet run the same case before and after through the real Claude Code engine, so the size of the saving is not measured yet; the new columns are how we will measure it. Older runs show zeros in the new columns.
+
+**Key terms:** *Prompt cache*: the model provider remembers the start of a conversation, so re-reading it costs less than reading it fresh. *Context*: everything the model re-reads on each turn.
+
+**Files touched:** `qa_agent/browser.py`, `qa_agent/session.py`, `qa_agent/jobs.py`, `qa_agent/store.py`, `tests/test_session.py`, `tests/test_claude_engine.py`, `docs/DECISIONS.md`, `docs/GLOSSARY.md`
+
+**Interview line:** When I could not trim the model's history on one engine, I cut the size of each tool result at the source and added per-run cost columns so the saving can be measured, not assumed.
+
+---
+
+## [2026-11-14] The MCP server can list chats and a whole chat's bugs
+
+**What we built:** Three small read-only additions to the MCP server: `qa_list_chats` (chat id, title, site, how many bugs the agent logged), `qa_list_bugs` now takes either `run_id` or `chat_id` (exactly one), and `qa_list_runs` shows each run's `chat_id` and can be limited to one chat with `chat_id`. Bug rows already carried `source` (`agent` or `auto`), so a client can tell the model's own reports from console errors the browser noticed.
+
+**Why:** In the web UI bugs are grouped by chat, but the MCP tools only knew runs. Asked "what are the bugs in my Customer archive chat?", a connected Claude could not see chats at all, could not tell which runs belonged to one, and could not reach runs older than the newest 50. It would have guessed from run summaries.
+
+**Alternatives considered:**
+- One big `qa_get_chat` tool returning runs and bugs together: large answers cost the client's tokens even when it only wants the bug list.
+- Matching chats by title inside `qa_list_bugs`: titles are not unique, and a wrong match would silently show another chat's bugs. The id from `qa_list_chats` is exact.
+
+**Trade-offs / limitations:** Text only, no screenshots (links never leave the server). A chat with many bugs is a long answer the client has to summarise. The database already had the queries (`Store.list_conversations`, `Store.list_bugs(conversation_id=...)`); only `recent_runs` gained a filter. No migration.
+
+**Key terms:** *Read-only tool*: it only reads the database, so a model that was tricked by a web page cannot change or delete anything through it.
+
+**Files touched:** `qa_agent/mcp_server.py`, `qa_agent/store.py`, `tests/test_mcp_server.py`, `README.md`, `docs/DECISIONS.md`
+
+**Interview line:** The model could only see runs while the UI organises work by chat, so I exposed chats as ids and made the bug tool take exactly one of run or chat, so a question about "this chat" is answered from exact data, not guessed.
+
+---
+
 ## [2026-11-13] "Run again" can choose the engine: our model or Claude Code (with a model)
 
 **What we built:** The "Run again" form now has the same "Our model | Claude Code" choice and Claude model dropdown as the chat box. It starts from the engine and Claude model the repeated run used (read from the run's `model` label), warns and disables Start when that engine is not usable here, and sends the choice explicitly to the rerun route. The picker, the "not available" warning and the fallback rule moved into shared code (`engines.ts`, `EnginePicker.tsx`) that the chat box now uses too.

@@ -98,6 +98,10 @@ class RerunIn(BaseModel):
     text: Optional[str] = Field(default=None, min_length=1, max_length=20000)   # None: the run's own text; else the tester's edit
 
 
+class IntendedIn(BaseModel):
+    note: str = Field("", max_length=1000)   # the tester's "why this is intended", shown to the agent next time
+
+
 class PlayIn(BaseModel):
     note: str = Field("", max_length=2000)   # what you did while paused and what the agent should do next
 
@@ -307,11 +311,36 @@ def create_app(store: Store, media: LocalMedia, runs: RunManager, sessions_dir: 
         writer = csv.DictWriter(out, fieldnames=CSV_COLUMNS, extrasaction="ignore")
         writer.writeheader()
         for b in store.list_bugs(conversation_id=conversation_id):
+            if b["intended_id"] is not None:
+                continue   # the tester marked these as intended behaviour: they are not for the bug tracker
             row = public_bug(b, media)
             row["steps_to_reproduce"] = "\n".join(f"{i}. {s}" for i, s in enumerate(row["steps_to_reproduce"], 1))
             writer.writerow({k: _csv_safe(row.get(k)) for k in CSV_COLUMNS})
         return Response(out.getvalue(), media_type="text/csv; charset=utf-8", headers={
             "Content-Disposition": f'attachment; filename="chat-{conversation_id}-bugs.csv"'})
+
+    # ---------- intended behaviour (remembered per site) ----------
+
+    @app.post("/api/bugs/{bug_id}/intended")
+    def mark_bug_intended(bug_id: int, body: IntendedIn = IntendedIn()):
+        """"This is intended": remember it for the bug's whole site. Marking again only changes the note."""
+        return public_bug(_get("Bug", store.mark_bug_intended(bug_id, body.note.strip())), media)
+
+    @app.delete("/api/bugs/{bug_id}/intended")
+    def unmark_bug_intended(bug_id: int):
+        """Take the mark back; bugs the memory had tagged return to the main list."""
+        return public_bug(_get("Bug", store.unmark_bug_intended(bug_id)), media)
+
+    @app.get("/api/targets/{target_id}/intended")
+    def target_intended(target_id: int):
+        _get("Target", store.get_target(target_id))
+        return store.list_intended(target_id)
+
+    @app.delete("/api/intended/{intended_id}", status_code=204)
+    def delete_intended(intended_id: int):
+        _get("Intended item", store.get_intended(intended_id))
+        store.delete_intended(intended_id)
+        return Response(status_code=204)
 
     # ---------- runs ----------
 

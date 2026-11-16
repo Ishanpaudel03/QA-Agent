@@ -22,8 +22,11 @@ from urllib.parse import urlparse
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Frame, Page, sync_playwright
 
-MAX_ELEMENTS = 150
-MAX_TEXT_CHARS = 4000
+# How much of a page one observation shows. ONE setting for both engines (our own loop and the Claude Code
+# session): every observation is re-read on each later turn, so a smaller snapshot is the biggest per-step saving.
+# Was 150 and 4000 until 2026-11-16. If a page is cut, the observation says so and the agent can scroll.
+MAX_ELEMENTS = 80
+MAX_TEXT_CHARS = 1500
 
 # Embedded frames (payment forms, widgets). Each visible frame is scanned like the page itself.
 MIN_FRAME_PX = 20        # smaller frames are trackers/ads: skip them
@@ -192,6 +195,12 @@ def _fmt_element(e: dict, ambiguous: bool = False) -> str:
     return s
 
 
+def _element_label(e: dict) -> str:
+    """A short name for an element, as it appears in the observation: `button "More actions"`."""
+    text = " ".join(str(e.get("text") or "").split())
+    return f'{e["tag"]} "{text[:60]}"' if text else str(e["tag"])
+
+
 def _cut_note(omitted: int, on_screen: int) -> str:
     """One line telling the agent that the element list is not the whole page.
 
@@ -289,6 +298,7 @@ class Browser:
         # and which ids are card-like fields whose typed text must not be stored.
         self._id_frame: dict[int, Frame] = {}
         self._sensitive: set[int] = set()
+        self._labels: dict[int, str] = {}   # id -> short name, rebuilt by every observe(): what a step acted on
         self._waited_frames: set[Frame] = set()  # frames we already gave extra time to render
         self._quick = False  # set by execute(quick=True) for the length of one action
 
@@ -412,6 +422,14 @@ class Browser:
         except PlaywrightError:
             return False
 
+    def label_of(self, element_id) -> str:
+        """What the element is called (as of the latest observation), or "" if unknown. Read it BEFORE acting:
+        the next observation renumbers every id."""
+        try:
+            return self._labels.get(int(element_id), "")
+        except (TypeError, ValueError):
+            return ""
+
     def is_sensitive(self, element_id) -> bool:
         """True for card-like fields (as of the latest observation): never store what is typed in them."""
         try:
@@ -534,17 +552,22 @@ class Browser:
 
     # ---------- observation ----------
 
-    def observe(self) -> str:
-        """Text snapshot of the current page plus any new console/network/dialog events."""
+    def observe(self, max_elements: int = MAX_ELEMENTS, max_text: int = MAX_TEXT_CHARS) -> str:
+        """Text snapshot of the current page plus any new console/network/dialog events.
+
+        The limits default to the usual ones; the MCP session passes smaller ones because Claude Code keeps
+        every result in its context for the whole run (see session.py).
+        """
         for attempt in range(4):
             try:
-                self._id_frame, self._sensitive = {}, set()
+                self._id_frame, self._sensitive, self._labels = {}, set(), {}
                 children = self._visible_child_frames()
                 # The page keeps what the frames don't need, but never less than one frame's share.
-                main_budget = max(FRAME_RESERVE, MAX_ELEMENTS - FRAME_RESERVE * len(children))
+                main_budget = max(FRAME_RESERVE, max_elements - FRAME_RESERVE * len(children))
                 scan = self.page.evaluate(INDEX_JS, [0, main_budget])
                 elements = scan["elements"]
                 self._sensitive |= {e["id"] for e in elements if e["sensitive"]}
+                self._labels.update({e["id"]: _element_label(e) for e in elements})
                 text = self.page.evaluate("() => document.body ? document.body.innerText : ''")
                 title = self.page.title()
             except PlaywrightError:
@@ -558,10 +581,10 @@ class Browser:
             self.page.wait_for_timeout(1000)
 
         text = text.strip()
-        if len(text) > MAX_TEXT_CHARS:
-            text = text[:MAX_TEXT_CHARS] + "\n…(truncated, scroll or act to see more)"
+        if len(text) > max_text:
+            text = text[:max_text] + "\n…(truncated, scroll or act to see more)"
 
-        frame_blocks = self._observe_frames(children, start_id=len(elements))
+        frame_blocks = self._observe_frames(children, start_id=len(elements), max_elements=max_elements)
         new_events = self.events[self._cursor:]
         self._cursor = len(self.events)
 
@@ -582,7 +605,7 @@ class Browser:
             parts += [f"[{e['kind']}] {e['text']}" for e in new_events]
         return "\n".join(parts)
 
-    def _observe_frames(self, frames: list[Frame], start_id: int) -> list[str]:
+    def _observe_frames(self, frames: list[Frame], start_id: int, max_elements: int = MAX_ELEMENTS) -> list[str]:
         """One text block per visible iframe, its elements numbered on from the page's.
 
         The ids go in `_id_frame` so `_loc` knows where to act. A frame that fails to scan
@@ -591,7 +614,7 @@ class Browser:
         blocks, next_id = [], start_id
         for i, frame in enumerate(frames):
             left = len(frames) - i
-            budget = max(FRAME_RESERVE, (MAX_ELEMENTS - next_id) // left)
+            budget = max(FRAME_RESERVE, (max_elements - next_id) // left)
             try:
                 elements, cut, text = self._scan_frame(frame, next_id, budget)
             except PlaywrightError:
@@ -600,6 +623,7 @@ class Browser:
                 self._id_frame[e["id"]] = frame
                 if e["sensitive"]:
                     self._sensitive.add(e["id"])
+                self._labels[e["id"]] = _element_label(e)
             next_id += len(elements)
             lines = ["", f"--- in iframe {self._frame_label(frame)} ---"]
             lines.append(_fmt_elements(elements) or "(no interactive elements)")

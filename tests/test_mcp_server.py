@@ -54,7 +54,7 @@ class McpToolsTest(unittest.IsolatedAsyncioTestCase):
         browser = [t["name"] for t in TOOLS if t["name"] != "finish"]
         self.assertEqual(names[:len(browser)], browser)
         self.assertEqual(set(names[len(browser):]), {"qa_list_sites", "qa_start", "qa_report_bug", "qa_finish",
-                                                     "qa_list_runs", "qa_get_run", "qa_list_bugs"})
+                                                     "qa_list_chats", "qa_list_runs", "qa_get_run", "qa_list_bugs"})
         self.assertEqual(len(names), len(ALL_TOOLS))
 
     async def test_a_whole_session_through_the_protocol_is_saved_as_a_run(self):
@@ -81,6 +81,52 @@ class McpToolsTest(unittest.IsolatedAsyncioTestCase):
             runs = await client.call_tool("qa_list_runs", {})
             self.assertIn('"status": "done"', text_of(runs))
         self.assertEqual(self.store.get_run(1)["status"], "done")
+
+    def _chat_with_bug(self, title, bug_title, source="agent"):
+        chat = self.store.create_conversation(1, title)
+        run = self.store.create_run(chat["id"], "run", "goal", "test-model")
+        self.store.add_bug(run["id"], {"title": bug_title, "severity": "major", "steps_to_reproduce": ["x"], "expected": "a",
+                                       "actual": "b", "evidence": "c", "url": "https://staging.example.com/", "screenshot": None},
+                           source=source)
+        return chat, run
+
+    async def test_the_bugs_of_a_whole_chat_can_be_asked_for(self):
+        archive, archive_run = self._chat_with_bug("Customer archive", "Archive button does nothing")
+        orders, _ = self._chat_with_bug("Manual orders", "Total ignores discount")
+        self.store.add_bug(archive_run["id"], {"title": "GET /api/x failed", "severity": "unrated", "steps_to_reproduce": [],
+                                               "expected": "", "actual": "", "evidence": "", "url": "", "screenshot": None},
+                           source="auto")
+        async with self.connect() as client:
+            chats = text_of(await client.call_tool("qa_list_chats", {}))
+            self.assertIn("Customer archive", chats)
+            self.assertIn("Manual orders", chats)
+            self.assertIn('"site": "Staging"', chats)
+            bugs = text_of(await client.call_tool("qa_list_bugs", {"chat_id": archive["id"]}))
+            self.assertIn("Archive button does nothing", bugs)
+            self.assertIn("GET /api/x failed", bugs)           # automatic findings come with their source
+            self.assertIn('"source": "auto"', bugs)
+            self.assertNotIn("Total ignores discount", bugs)   # another chat's bug stays out
+            runs = text_of(await client.call_tool("qa_list_runs", {"chat_id": orders["id"]}))
+            self.assertIn(f'"chat_id": {orders["id"]}', runs)
+            self.assertNotIn(f'"chat_id": {archive["id"]}', runs)
+            everything = text_of(await client.call_tool("qa_list_runs", {}))
+            self.assertIn(f'"chat_id": {archive["id"]}', everything)
+
+    async def test_bug_listing_needs_exactly_one_of_run_or_chat_and_a_real_id(self):
+        chat, run = self._chat_with_bug("Customer archive", "Archive button does nothing")
+        async with self.connect() as client:
+            neither = await client.call_tool("qa_list_bugs", {})
+            both = await client.call_tool("qa_list_bugs", {"run_id": run["id"], "chat_id": chat["id"]})
+            missing_chat = await client.call_tool("qa_list_bugs", {"chat_id": 999})
+            missing_run = await client.call_tool("qa_list_bugs", {"run_id": 999})
+            for result in (neither, both):
+                self.assertTrue(result.isError)
+                self.assertIn("exactly one of run_id or chat_id", text_of(result))
+            self.assertIn("qa_list_chats", text_of(missing_chat))
+            self.assertTrue(missing_chat.isError and missing_run.isError)
+            self.assertIn("no run #999", text_of(missing_run))
+            one_run = text_of(await client.call_tool("qa_list_bugs", {"run_id": run["id"]}))
+            self.assertIn("Archive button does nothing", one_run)
 
     async def test_errors_come_back_as_tool_errors_not_crashes(self):
         async with self.connect() as client:

@@ -8,7 +8,8 @@ from pathlib import Path
 
 from qa_agent.agent import FINISH_HINT_AT, OBS_SEP, REPEAT_VISITS, TOOLS
 from qa_agent.media import LocalMedia
-from qa_agent.session import (ACTION_NAMES, ACTION_TOOLS, FINISH_TOOL, HIDDEN, REPORT_BUG_TOOL, QASession,
+from qa_agent.session import (ACTION_NAMES, ACTION_TOOLS, FINISH_TOOL, HIDDEN,
+                              REPORT_BUG_TOOL, QASession,
                               SessionError)
 from qa_agent.store import Store
 
@@ -29,6 +30,7 @@ class FakeBrowser:
         self.url = "https://staging.example.com/home"
         self.events = []
         self.executed = []
+        self.observe_limits = []
         self.threads = set()
         self.session_file = session
         FakeBrowser.instances.append(self)
@@ -47,13 +49,18 @@ class FakeBrowser:
         self.url = FakeBrowser.after.get(len(self.executed), self.url)
         return f"did {name}"
 
-    def observe(self):
+    def observe(self, *limits):
         self.threads.add(threading.get_ident())
+        self.observe_limits.append(limits)
         return '[1] button "Go"'
 
     def is_sensitive(self, element_id):
         self.threads.add(threading.get_ident())
         return element_id in FakeBrowser.sensitive
+
+    def label_of(self, element_id):
+        self.threads.add(threading.get_ident())
+        return f'button "Go {element_id}"'
 
     def screenshot(self, filename):
         self.threads.add(threading.get_ident())
@@ -103,6 +110,19 @@ class StartTest(SessionBase):
         self.assertTrue(text.rstrip().endswith('[1] button "Go"'))
         chat = self.store.list_messages(s.conversation["id"])
         self.assertEqual([(m["role"], m["content"]) for m in chat], [("user", "Add one item to the cart")])
+
+    def test_what_the_tester_marked_intended_on_the_site_reaches_the_other_program_too(self):
+        chat = self.store.create_conversation(self.target["id"], "Earlier")
+        run = self.store.create_run(chat["id"], "explore", "go", "fake")
+        bug = self.store.add_bug(run["id"], {"title": "Minus sign dropped", "actual": "shows $50.00",
+                                             "url": "https://staging.example.com/invoices/42"})
+        self.store.mark_bug_intended(bug["id"], "planned for v2")
+        text = self.session().start()
+        self.assertIn("<known_intended_behaviour>", text)
+        self.assertIn("Minus sign dropped (page /invoices/{id})", text)
+
+    def test_a_site_with_nothing_marked_adds_no_intended_block(self):
+        self.assertNotIn("known_intended_behaviour", self.session().start())
 
     def test_explore_mode_uses_the_explore_rules_and_a_focus_tag(self):
         text = self.session(goal="the cart page", mode="explore").start()
@@ -208,6 +228,25 @@ class ActTest(SessionBase):
         (step,) = self.steps(s)
         self.assertEqual((step["n"], step["action"], step["args"], step["result"]), (1, "click", {"element_id": 1}, "did click"))
         self.assertEqual(step["screenshot"], f"local:{s.run['id']}/step_01.jpg")
+
+    def test_snapshots_use_the_shared_default_limits_not_a_private_copy(self):
+        # One setting (browser.MAX_ELEMENTS / MAX_TEXT_CHARS) serves both engines, so the session must not override it.
+        s = self.session()
+        s.start()
+        s.act("click", {"element_id": 1})
+        (browser,) = FakeBrowser.instances
+        self.assertEqual(browser.observe_limits, [(), ()])   # the first page, then the action: no limits passed
+
+    def test_an_action_repeated_on_an_unchanged_page_is_flagged_and_logged(self):
+        s = self.session(max_steps=10)
+        s.start()
+        texts = [s.act("click", {"element_id": 1}).text for _ in range(5)]
+        self.assertNotIn("exact action", texts[0] + texts[1])
+        self.assertIn('exact action (click button "Go 1") 3 times', texts[2])
+        self.assertIn("STOP repeating", texts[4])
+        steps = self.steps(s)
+        self.assertEqual([st["repeat_warning"] for st in steps], [0, 0, 1, 1, 2])
+        self.assertEqual({st["label"] for st in steps}, {'button "Go 1"'})
 
     def test_only_the_screenshot_tool_returns_an_image(self):
         s = self.session()

@@ -62,12 +62,22 @@ MANAGEMENT_TOOLS = [
      "parameters": _START_SCHEMA},
     REPORT_BUG_TOOL,
     FINISH_TOOL,
-    {"name": "qa_list_runs", "description": "The newest runs (any chat), most recent first.",
-     "parameters": {"type": "object", "properties": {"limit": {"type": "integer", "default": 10}}}},
+    {"name": "qa_list_chats",
+     "description": ("The chats of the qa-agent web UI, newest activity first: id, title, site and how many bugs the "
+                     "agent logged in each. Use the id with qa_list_bugs or qa_list_runs."),
+     "parameters": _NOTHING},
+    {"name": "qa_list_runs",
+     "description": ("The newest runs, most recent first (at most 50). Each row says which chat it belongs to. "
+                     "Pass chat_id to see only that chat's runs."),
+     "parameters": {"type": "object", "properties": {"limit": {"type": "integer", "default": 10},
+                                                     "chat_id": {"type": "integer", "description": "From qa_list_chats."}}}},
     {"name": "qa_get_run", "description": "One run: status, verdict, summary and its steps.",
      "parameters": {"type": "object", "properties": {"run_id": {"type": "integer"}}, "required": ["run_id"]}},
-    {"name": "qa_list_bugs", "description": "The bugs found in one run.",
-     "parameters": {"type": "object", "properties": {"run_id": {"type": "integer"}}, "required": ["run_id"]}},
+    {"name": "qa_list_bugs",
+     "description": ("The bugs of ONE run (run_id) or of a whole chat (chat_id from qa_list_chats), most severe first. "
+                     "Give exactly one of them. source 'agent' is a bug the tester's model reported; 'auto' is a console "
+                     "error or failed request the browser noticed."),
+     "parameters": {"type": "object", "properties": {"run_id": {"type": "integer"}, "chat_id": {"type": "integer"}}}},
 ]
 ALL_TOOLS = ACTION_TOOLS + MANAGEMENT_TOOLS
 ACTION_NAMES = {t["name"] for t in ACTION_TOOLS}
@@ -134,6 +144,18 @@ class QAService:
             self.session = s
         return text
 
+    def _run(self, args: dict) -> dict:
+        run = self.store.get_run(int(args["run_id"])) if args.get("run_id") is not None else None
+        if run is None:
+            raise SessionError(f"no run #{args.get('run_id')}")
+        return run
+
+    def _chat_id(self, args: dict) -> int:
+        chat = self.store.get_conversation(int(args["chat_id"]))
+        if chat is None:
+            raise SessionError(f"no chat #{args['chat_id']}: call qa_list_chats for the ids")
+        return chat["id"]
+
     def _find_site(self, wanted) -> dict:
         sites = self.store.list_targets()
         for t in sites:
@@ -175,15 +197,24 @@ class QAService:
             return _text([{"id": t["id"], "name": t["name"], "base_url": t["base_url"],
                            "logged_in": self.store.login_file(t) is not None}
                           for t in self.store.list_targets()])
+        if name == "qa_list_chats":
+            return _text([{"id": c["id"], "title": c["title"], "site": c["target_name"], "bugs_by_agent": c["bug_count"],
+                           "last_activity": c["updated_at"]} for c in self.store.list_conversations()])
         if name == "qa_list_runs":
-            return _text([{k: r[k] for k in ("id", "mode", "status", "verdict", "summary", "model", "created_at")}
-                          for r in self.store.recent_runs(int(args.get("limit") or 10))])
-        if name in ("qa_get_run", "qa_list_bugs"):
-            run = self.store.get_run(int(args["run_id"]))
-            if run is None:
-                raise SessionError(f"no run #{args['run_id']}")
-            if name == "qa_list_bugs":
-                return _text([_without_links(public_bug(b, self.media)) for b in self.store.list_bugs(run_id=run["id"])])
+            chat_id = self._chat_id(args) if args.get("chat_id") is not None else None
+            return _text([{**{k: r[k] for k in ("id", "mode", "status", "verdict", "summary", "model", "created_at")},
+                           "chat_id": r["conversation_id"]}
+                          for r in self.store.recent_runs(int(args.get("limit") or 10), conversation_id=chat_id)])
+        if name == "qa_list_bugs":
+            if (args.get("run_id") is None) == (args.get("chat_id") is None):
+                raise SessionError("give exactly one of run_id or chat_id (chat ids come from qa_list_chats)")
+            if args.get("chat_id") is not None:
+                bugs = self.store.list_bugs(conversation_id=self._chat_id(args))
+            else:
+                bugs = self.store.list_bugs(run_id=self._run(args)["id"])
+            return _text([_without_links(public_bug(b, self.media)) for b in bugs])
+        if name == "qa_get_run":
+            run = self._run(args)
             steps = [_without_links(public_step(s, self.media)) for s in self.store.list_steps(run["id"])]
             return _text({"run": {k: run[k] for k in ("id", "mode", "status", "verdict", "summary", "goal", "model")}, "steps": steps})
         raise SessionError(f"unknown tool '{name}'")
